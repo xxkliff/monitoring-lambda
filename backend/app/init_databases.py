@@ -17,12 +17,12 @@ only the table layouts are ensured.
 import json
 from pathlib import Path
 
-from sqlalchemy import inspect, text
+from pydantic import TypeAdapter
+from sqlalchemy import text
 
 from app.config import get_settings
 from app.db import Base, fis_engine, own_engine
 from app.synthetic_ege_registry import SyntheticCandidateInput, SyntheticEgeInput, load_fixture
-from pydantic import TypeAdapter
 
 FIXTURE_PATH = Path(__file__).resolve().parent.parent / "fixtures" / "synthetic_ege_registry.json"
 
@@ -82,7 +82,7 @@ def _ensure_server_databases() -> None:
         return
     from sqlalchemy import create_engine
 
-    server_url = str(make_url(str(url)).set(database="postgres"))
+    server_url = url.set(database="postgres")
     # CREATE DATABASE cannot run inside a transaction block, so this
     # connection is autocommit: each statement commits on its own.
     server_engine = create_engine(server_url, isolation_level="AUTOCOMMIT")
