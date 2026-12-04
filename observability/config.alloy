@@ -1,0 +1,72 @@
+discovery.docker "backend" {
+  host = "unix:///var/run/docker.sock"
+
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.service=backend"]
+  }
+}
+
+discovery.relabel "backend" {
+  targets = discovery.docker.backend.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = sys.env("LOG_COMPOSE_PROJECT")
+    action        = "keep"
+  }
+}
+
+loki.source.docker "backend" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.backend.output
+  forward_to = [loki.process.backend.receiver]
+}
+
+loki.process "backend" {
+  forward_to = [loki.write.monitoring.receiver]
+
+  stage.static_labels {
+    values = {
+      service = "mai-agent-backend",
+      env     = sys.env("LOG_ENV"),
+    }
+  }
+
+  stage.json {
+    drop_malformed = true
+    expressions = {
+      schema_version = "",
+      event_service  = "service",
+    }
+  }
+
+  stage.labels {
+    values = {
+      schema_version = "",
+      event_service  = "",
+    }
+  }
+
+  stage.match {
+    selector            = `{service="mai-agent-backend",schema_version!="1"}`
+    action              = "drop"
+    drop_counter_reason = "unexpected_schema"
+  }
+
+  stage.match {
+    selector            = `{service="mai-agent-backend",event_service!="mai-agent-backend"}`
+    action              = "drop"
+    drop_counter_reason = "unexpected_service"
+  }
+
+  stage.label_keep {
+    values = ["service", "env"]
+  }
+}
+
+loki.write "monitoring" {
+  endpoint {
+    url = sys.env("LOKI_PUSH_URL")
+  }
+}
