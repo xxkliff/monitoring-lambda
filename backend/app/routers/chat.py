@@ -8,15 +8,16 @@ back through the ACP ``session/load`` replay.
 
 import base64
 import binascii
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from uuid import UUID
 
 from app.config import get_settings
 from app.db import get_db
+from app.event_logging import log_message
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
 from app.models import AgentSession
 
@@ -109,6 +110,11 @@ async def send_message(
     payload: MessageCreate,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
+    with log_message("web", has_image=payload.image is not None, session_id=str(session_id)):
+        return await _send_message(session_id, payload, db)
+
+
+async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -> dict[str, str]:
     session = _session_or_404(db, session_id)
     if not session.hermes_session_id:
         raise HTTPException(status_code=409, detail="Hermes session is not initialized")

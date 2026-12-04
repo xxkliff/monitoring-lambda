@@ -7,10 +7,9 @@ the Hermes gateway's Telegram polling is not used.
 """
 
 import asyncio
-import logging
 import base64
+import logging
 import ssl
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -21,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import SessionLocal
+from app.event_logging import Operation, bind_conversation, log_event, log_message
 from app.hermes_client import (
     HermesUnavailableError,
     hermes_manager,
@@ -28,8 +28,6 @@ from app.hermes_client import (
 )
 from app.models import AgentSession
 from app.telegram_checkpoint import read_checkpoint, save_checkpoint
-
-logger = logging.getLogger(__name__)
 
 IMAGE_MIME_BY_SUFFIX = {
     ".jpg": "image/jpeg",
@@ -54,7 +52,7 @@ class TelegramService:
             return
         token = get_settings().telegram_bot_token
         if not token:
-            logger.info("Telegram polling is disabled: TELEGRAM_BOT_TOKEN is not configured")
+            log_event("telegram.polling.disabled")
             return
         self._stop.clear()
         self._task = asyncio.create_task(self._poll(token), name="mai-agent-telegram-polling")
@@ -97,25 +95,22 @@ class TelegramService:
         self, token: str, bot_id: str, updates: list[dict[str, Any]],
         offset: int, failed_attempts: int,
     ) -> tuple[int, int]:
-        for update in sorted(updates, key=lambda item: int(item["update_id"])):
-            update_id = int(update["update_id"])
+        for incoming_update in sorted(updates, key=lambda item: int(item["update_id"])):
+            update_id = int(incoming_update["update_id"])
             if update_id < offset:
                 continue
             if update_id != offset:
                 failed_attempts = 0
             try:
-                await self._handle_update(token, update)
-            except Exception as exc:
+                await self._handle_update(token, incoming_update)
+            except Exception:
                 failed_attempts += 1
-                logger.warning(
-                    "Telegram update %s was not processed on attempt %s: %s",
-                    update_id, failed_attempts, exc,
-                )
+                log_event("telegram.update.failed", logging.WARNING, attempt=failed_attempts)
                 if failed_attempts < 3:
                     # Keep the failed update unconfirmed before processing later ones.
                     await asyncio.to_thread(save_checkpoint, bot_id, update_id, failed_attempts)
                     return update_id, failed_attempts
-                logger.error("Giving up on Telegram update %s after three attempts", update_id)
+                log_event("telegram.update.dropped", logging.ERROR, attempt=failed_attempts)
             offset, failed_attempts = update_id + 1, 0
             await asyncio.to_thread(save_checkpoint, bot_id, offset, failed_attempts)
         return offset, failed_attempts
@@ -140,7 +135,7 @@ class TelegramService:
                     response.raise_for_status()
                     data = response.json()
                     if not data.get("ok"):
-                        logger.error("Telegram getUpdates returned an error")
+                        log_event("telegram.polling.failed", logging.ERROR, error_code="api_error")
                         await asyncio.sleep(2)
                         continue
                     _, failed_attempts = await self._process_updates(
@@ -150,8 +145,8 @@ class TelegramService:
                         await asyncio.sleep(2)
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
-                    logger.warning("Telegram polling failed: %s", exc)
+                except Exception:
+                    log_event("telegram.polling.failed", logging.WARNING, error_code="poll_error")
                     await asyncio.sleep(3)
 
     # ── session mapping ────────────────────────────────────────────────────
@@ -176,13 +171,13 @@ class TelegramService:
                 db.add(session)
                 db.commit()
                 db.refresh(session)
+            bind_conversation(str(session.id))
             if not session.hermes_session_id:
                 try:
                     session.hermes_session_id = await hermes_manager.start_session(str(session.id))
-                except HermesUnavailableError as exc:
+                except HermesUnavailableError:
                     db.delete(session)
                     db.commit()
-                    logger.warning("Telegram: unable to start Hermes session for chat %s: %s", chat_id, exc)
                     return None
                 db.commit()
             return str(session.id), session.hermes_session_id
@@ -209,11 +204,8 @@ class TelegramService:
         photos = message.get("photo") or []
         if photos:
             caption = str(message.get("caption", "")).strip()
-            logger.info(
-                "Telegram update %s: PHOTO from chat=%s caption=%r",
-                update.get("update_id"), chat_id, caption[:80],
-            )
-            await self._handle_photo(token, chat_id, photos, caption)
+            with log_message("telegram", has_image=True) as operation:
+                await self._handle_photo(token, chat_id, photos, caption, operation)
             return
         if message.get("document") and chat_id:
             await self._send(
@@ -221,15 +213,7 @@ class TelegramService:
             )
             return
         if not chat_id or not text:
-            logger.info(
-                "Telegram update %s: ignored (chat=%s, no text/photo)",
-                update.get("update_id"), chat_id,
-            )
             return
-        logger.info(
-            "Telegram update %s: TEXT from chat=%s text=%r",
-            update.get("update_id"), chat_id, text[:120],
-        )
 
         if text.startswith("/start"):
             await self._start_chat(token, chat_id)
@@ -245,7 +229,8 @@ class TelegramService:
         if text.startswith("/new"):
             await self._new_chat(token, chat_id)
             return
-        await self._answer_user_message(token, chat_id, text)
+        with log_message("telegram", has_image=False) as operation:
+            await self._answer_user_message(token, chat_id, text, operation)
 
     async def _start_chat(self, token: str, chat_id: str) -> None:
         db = SessionLocal()
@@ -297,22 +282,27 @@ class TelegramService:
             return path, response.content
 
     async def _handle_photo(
-        self, token: str, chat_id: str, photos: list[dict[str, Any]], caption: str
+        self, token: str, chat_id: str, photos: list[dict[str, Any]], caption: str,
+        operation: Operation,
     ) -> None:
         if not chat_id or not photos:
+            operation.error_code = "invalid_photo_update"
             return
         largest = max(photos, key=lambda item: int(item.get("file_size", 0)))
         if int(largest.get("file_size") or 0) > get_settings().max_image_size_bytes:
+            operation.error_code = "image_too_large"
             await self._send(token, chat_id, "Изображение слишком большое.")
             return
         downloaded = await self._download_file(token, str(largest.get("file_id", "")))
         if downloaded is None:
+            operation.error_code = "image_unavailable"
             await self._send(token, chat_id, "Не удалось получить изображение.")
             return
         file_path, content = downloaded
         filename = Path(file_path).name[:255]
         mime = IMAGE_MIME_BY_SUFFIX.get(Path(filename).suffix.lower(), "image/jpeg")
         if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+            operation.error_code = "unsupported_image_type"
             await self._send(token, chat_id, "Не поддерживаемый тип изображения.")
             return
         content_blocks = {
@@ -321,6 +311,7 @@ class TelegramService:
         }
         await self._answer_user_message(
             token, chat_id, caption or "Проанализируй прикрепленное изображение.",
+            operation,
             content_blocks=content_blocks,
         )
 
@@ -329,21 +320,16 @@ class TelegramService:
         token: str,
         chat_id: str,
         text: str,
+        operation: Operation,
         content_blocks: dict[str, str] | None = None,
     ) -> None:
-        t0 = datetime.now(UTC)
-        logger.info(
-            "Telegram answer start: chat=%s with_image=%s text=%r",
-            chat_id, content_blocks is not None, text[:120],
-        )
         session_ids = await self._ensure_session(chat_id)
         if session_ids is None:
+            operation.error_code = "hermes_unavailable"
             await self._send(token, chat_id, "Агент временно недоступен: попробуйте позже.")
             return
         app_session_id, hermes_session_id = session_ids
         prompt_text = with_image_instruction(text) if content_blocks is not None else text
-        logger.info("Telegram hermes prompt start: session=%s", app_session_id)
-        t1 = datetime.now(UTC)
         try:
             response, used_hermes_session_id = await hermes_manager.prompt(
                 app_session_id,
@@ -352,30 +338,16 @@ class TelegramService:
                 content_blocks=content_blocks,
             )
         except HermesUnavailableError as exc:
-            logger.warning(
-                "Telegram hermes prompt failed after %s: %s",
-                (datetime.now(UTC) - t1).total_seconds(), exc,
-            )
+            operation.error_code = "hermes_unavailable"
             await self._send(token, chat_id, f"Агент временно недоступен: {exc}")
             return
-        logger.info(
-            "Telegram hermes prompt done in %.1fs, response_len=%d",
-            (datetime.now(UTC) - t1).total_seconds(), len(response or ""),
-        )
         if used_hermes_session_id and used_hermes_session_id != hermes_session_id:
             self._rebind_session(app_session_id, used_hermes_session_id)
-            logger.info(
-                "Telegram session %s re-bound to hermes session %s",
-                app_session_id, used_hermes_session_id,
-            )
         if not response:
+            operation.error_code = "empty_reply"
             await self._send(token, chat_id, "Hermes вернул пустой ответ.")
             return
         await self._send(token, chat_id, response)
-        logger.info(
-            "Telegram answer complete in %.1fs: chat=%s",
-            (datetime.now(UTC) - t0).total_seconds(), chat_id,
-        )
 
 
 telegram_service = TelegramService()
