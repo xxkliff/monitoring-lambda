@@ -4,7 +4,7 @@ import logging
 from contextvars import Context
 from io import StringIO
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from acp.schema import (
@@ -16,7 +16,7 @@ from acp.schema import (
 from acp.task import RpcTask, RpcTaskKind
 from acp.task.state import InMemoryMessageStateStore
 from acp.task.supervisor import TaskSupervisor
-from app.event_logging import JsonEventFormatter, event_logger, log_event, log_message
+from app.event_logging import JsonEventFormatter, event_logger, log_event, log_incident, log_message
 from app.hermes_client import (
     HermesCallbacks,
     OrderedNotificationDispatcher,
@@ -37,6 +37,55 @@ def events(monkeypatch):
         return [json.loads(line) for line in stream.getvalue().splitlines()]
 
     return read_events
+
+
+@pytest.mark.parametrize(
+    "severity,level",
+    [("low", "INFO"), ("medium", "WARNING"), ("high", "ERROR"), ("critical", "CRITICAL")],
+)
+def test_incident_metadata(events, severity, level):
+    with log_message("web", has_image=False, session_id="test-session"):
+        incident_id = log_incident("security.spam.detected", "spam", severity, points=3, score=0)
+    start, incident, end = events()
+    assert UUID(incident_id).version == 4
+    assert incident["incident_id"] == incident_id
+    assert incident["level"] == level
+    assert incident["severity"] == severity
+    assert incident["detector"] == "spam"
+    assert incident["points"] == 3 and incident["score"] == 0
+    assert start["request_id"] == incident["request_id"] == end["request_id"]
+    assert incident["conversation_id"] == start["conversation_id"]
+
+
+@pytest.mark.parametrize("scope", ["request", "window", "session"])
+def test_incident_budget_scope(events, scope):
+    log_incident("agent.token_budget.exceeded", "token_budget", "high", budget_scope=scope)
+    assert events()[0]["budget_scope"] == scope
+
+
+@pytest.mark.parametrize(
+    "changes,expected",
+    [
+        ({"event": "unknown"}, "Unknown incident event"),
+        ({"detector": "spam"}, "Detector does not match the incident event"),
+        ({"severity": "unknown"}, "Unknown incident severity"),
+        ({"points": -1}, "Field 'points' must be a non-negative integer"),
+        ({"score": True}, "Field 'score' must be a non-negative integer"),
+        ({"total_tokens": "10"}, "Field 'total_tokens' must be a non-negative integer"),
+        ({"limit": 1.5}, "Field 'limit' must be a non-negative integer"),
+        ({"budget_scope": "unknown"}, "Invalid token budget scope"),
+        ({"incident_id": "fake"}, "Unsupported incident field"),
+        ({"level": 20}, "Unsupported incident field"),
+        ({"text": "private"}, "Unsupported incident field"),
+    ],
+)
+def test_invalid_incident_is_not_logged(events, changes, expected):
+    data = dict(event="agent.token_budget.exceeded", detector="token_budget", severity="high")
+    data.update(changes)
+    with pytest.raises(ValueError) as error:
+        log_incident(**data)
+    assert str(error.value) == expected
+    assert events() == []
 
 
 def install_hermes(monkeypatch, *, prompt_error=None, rendezvous=None):

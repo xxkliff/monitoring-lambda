@@ -31,6 +31,59 @@ _EVENT_FIELDS = {
     "tool_kind",
     "tool_number",
     "tool_status",
+    "detector",
+    "severity",
+    "points",
+    "score",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "limit",
+    "repeat_count",
+    "incident_id",
+    "threshold",
+    "budget_scope",
+    "total_calls",
+    "message_count",
+    "window_seconds",
+}
+
+_SEVERITY_LEVELS = {
+    "low": logging.INFO,
+    "medium": logging.WARNING,
+    "high": logging.ERROR,
+    "critical": logging.CRITICAL,
+}
+
+_INCIDENT_DETECTORS = {
+    "security.spam.detected": "spam",
+    "security.profanity.detected": "profanity",
+    "security.session.warned": "moderation",
+    "security.session.terminated": "moderation",
+    "agent.tool_loop.detected": "tool_loop",
+    "agent.tool_limit.reached": "tool_loop",
+    "agent.token_budget.exceeded": "token_budget",
+    "agent.request.blocked": "token_budget",
+}
+
+_NUMERIC_FIELDS = {
+    "points",
+    "score",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "limit",
+    "threshold",
+    "repeat_count",
+    "total_calls",
+    "message_count",
+    "window_seconds",
+}
+
+_BUDGET_SCOPES = {
+    "request",
+    "window",
+    "session",
 }
 
 
@@ -99,6 +152,55 @@ def log_event(event: str, level: int = logging.INFO, **fields: str | float | boo
     if span.is_valid:
         event_fields.update(trace_id=f"{span.trace_id:032x}", span_id=f"{span.span_id:016x}")
     event_logger.log(level, event, extra={"event_fields": {"event": event, **event_fields}})
+
+
+def _validate_incident(
+    event: str,
+    detector: str,
+    severity: str,
+    fields: dict[str, int | str],
+) -> None:
+    if not isinstance(event, str) or event not in _INCIDENT_DETECTORS:
+        raise ValueError("Unknown incident event")
+
+    if detector != _INCIDENT_DETECTORS[event]:
+        raise ValueError("Detector does not match the incident event")
+
+    if not isinstance(severity, str) or severity not in _SEVERITY_LEVELS:
+        raise ValueError("Unknown incident severity")
+
+    for key, value in fields.items():
+        if key in _NUMERIC_FIELDS:
+            if type(value) is not int or value < 0:
+                raise ValueError(f"Field '{key}' must be a non-negative integer")
+        elif key == "budget_scope":
+            if not isinstance(value, str) or value not in _BUDGET_SCOPES:
+                raise ValueError("Invalid token budget scope")
+        else:
+            raise ValueError("Unsupported incident field")
+
+
+def log_incident(
+    event: str,
+    detector: str,
+    severity: str,
+    **fields: int | str,
+) -> str:
+    _validate_incident(event, detector, severity, fields)
+
+    incident_id = uuid4().hex
+    level = _SEVERITY_LEVELS[severity]
+
+    log_event(
+        event=event,
+        level=level,
+        detector=detector,
+        severity=severity,
+        incident_id=incident_id,
+        **fields
+    )
+
+    return incident_id
 
 
 @contextmanager
