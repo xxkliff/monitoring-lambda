@@ -12,6 +12,9 @@ services:
       - alloy_data:/var/lib/alloy/data
 
   loki:
+    networks:
+      - default
+      - monitoring
     image: grafana/loki:3.7.11
     command: ["-config.file=/etc/loki/local-config.yaml", "-reporting.enabled=false"]
     ports:

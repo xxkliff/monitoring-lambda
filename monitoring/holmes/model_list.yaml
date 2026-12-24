@@ -1,0 +1,7 @@
+monitoring:
+  model: "openai/{{ env.MAI_MODEL }}"
+  api_base: https://api-ai.mai.ru/v1
+  # SDK requires a non-empty value; start.py replaces authentication for the MAI host.
+  api_key: "sdk-placeholder"
+  reasoning_effort: low
+  max_tokens: 4096

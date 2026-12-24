@@ -4,7 +4,7 @@ import logging
 from contextvars import Context
 from io import StringIO
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from acp.schema import (
@@ -16,7 +16,7 @@ from acp.schema import (
 from acp.task import RpcTask, RpcTaskKind
 from acp.task.state import InMemoryMessageStateStore
 from acp.task.supervisor import TaskSupervisor
-from app.event_logging import JsonEventFormatter, event_logger, log_event, log_message
+from app.event_logging import JsonEventFormatter, event_logger, log_event, log_incident, log_message
 from app.hermes_client import (
     HermesCallbacks,
     OrderedNotificationDispatcher,
@@ -37,6 +37,168 @@ def events(monkeypatch):
         return [json.loads(line) for line in stream.getvalue().splitlines()]
 
     return read_events
+
+
+@pytest.mark.parametrize(
+    "severity,level",
+    [("low", "INFO"), ("medium", "WARNING"), ("high", "ERROR"), ("critical", "CRITICAL")],
+)
+def test_incident_metadata(events, severity, level):
+    with log_message("web", has_image=False, session_id="test-session"):
+        incident_id = log_incident("security.spam.detected", "spam", severity, points=3, score=0)
+    start, incident, end = events()
+    assert UUID(incident_id).version == 4
+    assert incident["incident_id"] == incident_id
+    assert incident["level"] == level
+    assert incident["severity"] == severity
+    assert incident["detector"] == "spam"
+    assert incident["points"] == 3 and incident["score"] == 0
+    assert start["request_id"] == incident["request_id"] == end["request_id"]
+    assert incident["conversation_id"] == start["conversation_id"]
+
+
+@pytest.mark.parametrize("scope", ["request", "window", "session"])
+def test_incident_budget_scope(events, scope):
+    log_incident("agent.token_budget.exceeded", "token_budget", "high", budget_scope=scope)
+    assert events()[0]["budget_scope"] == scope
+
+
+@pytest.mark.parametrize(
+    "changes,expected",
+    [
+        ({"event": "unknown"}, "Unknown incident event"),
+        ({"detector": "spam"}, "Detector does not match the incident event"),
+        ({"severity": "unknown"}, "Unknown incident severity"),
+        ({"points": -1}, "Field 'points' must be a non-negative integer"),
+        ({"score": True}, "Field 'score' must be a non-negative integer"),
+        ({"total_tokens": "10"}, "Field 'total_tokens' must be a non-negative integer"),
+        ({"limit": 1.5}, "Field 'limit' must be a non-negative integer"),
+        ({"budget_scope": "unknown"}, "Invalid token budget scope"),
+        ({"incident_id": "fake"}, "Unsupported incident field"),
+        ({"level": 20}, "Unsupported incident field"),
+        ({"text": "private"}, "Unsupported incident field"),
+    ],
+)
+def test_invalid_incident_is_not_logged(events, changes, expected):
+    data = dict(event="agent.token_budget.exceeded", detector="token_budget", severity="high")
+    data.update(changes)
+    with pytest.raises(ValueError) as error:
+        log_incident(**data)
+    assert str(error.value) == expected
+    assert events() == []
+
+
+def test_detector_events_match_web_requests(client, events, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app import metrics
+    from app.detectors.profanity import ProfanityDetector
+    from app.detectors.spam import SpamDetector
+
+    monkeypatch.setitem(metrics._detectors, "web", SpamDetector(limit=2))
+    monkeypatch.setattr(metrics, "detector", ProfanityDetector({"privateword"}))
+    monkeypatch.setattr(hermes_manager, "start_session", AsyncMock(return_value="test"))
+    monkeypatch.setattr(hermes_manager, "prompt", AsyncMock(return_value=("ok", None)))
+    monkeypatch.setattr(hermes_manager, "close_session", AsyncMock())
+    sid = client.post("/chat/sessions", json={}).json()["id"]
+    # Scores: 1 (profanity), 4 (spam), 5 (profanity), then already closed.
+    for text, status in (("privateword", 200), ("ok", 200), ("privateword", 403), ("ok", 403)):
+        response = client.post(f"/chat/sessions/{sid}/messages", json={"content": text})
+        assert response.status_code == status
+    records = events()
+    incidents = [r for r in records if "incident_id" in r]
+    assert [r["event"] for r in incidents] == [
+        "security.profanity.detected", "security.spam.detected", "security.session.warned",
+        "security.profanity.detected", "security.session.terminated",
+    ]
+    assert len({i["incident_id"] for i in incidents}) == 5
+    assert [i["score"] for i in incidents] == [1, 4, 4, 5, 5]
+    assert len({i["conversation_id"] for i in incidents}) == 1
+    assert len({i["request_id"] for i in incidents}) == 3
+    assert "privateword" not in str(records) and sid not in str(records)
+
+
+def test_background_incident_keeps_original_request(events, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app import metrics
+    from app.db import SessionLocal
+    from app.models import AgentSession
+    from app.detectors.moderation_manager import moderation_manager
+    from app.detectors.profanity import ProfanityDetector
+
+    sid = uuid4()
+    with SessionLocal.begin() as db:
+        db.add(AgentSession(id=sid, source="telegram"))
+    monkeypatch.setattr(metrics, "detector", ProfanityDetector(set()))
+    monkeypatch.setattr(metrics, "ask_mai", AsyncMock(return_value=[0]))
+
+    async def run():
+        with log_message("telegram", has_image=False, session_id=str(sid)):
+            await moderation_manager.check("telegram", str(sid), "пример")
+        await asyncio.gather(*metrics._pending)
+
+    asyncio.run(run())
+    start, end, incident = events()
+    assert incident["event"] == "security.profanity.detected"
+    assert start["request_id"] == end["request_id"] == incident["request_id"]
+    assert incident["conversation_id"] == start["conversation_id"]
+    assert "пример" not in str(incident)
+
+
+def test_incident_retains_prompt_context(events):
+    callbacks = HermesCallbacks()
+    async def emit():
+        for i in range(20):
+            tool = ToolCallStart(session_update="tool_call", tool_call_id=str(i),
+                                 title="private-title", raw_input={"arg": "private-value"})
+            await callbacks.session_update("sid", tool)
+            await callbacks.session_update("sid", tool)
+
+    async def run():
+        with log_message("telegram", has_image=False, session_id="sid"):
+            callbacks.begin_prompt("sid")
+            await asyncio.create_task(emit(), context=Context())
+            callbacks.end_prompt()
+
+    asyncio.run(run())
+    records = events()
+    loop, limit = [r for r in records if "incident_id" in r]
+    assert loop["event"] == "agent.tool_loop.detected" and loop["repeat_count"] == 5
+    assert limit["event"] == "agent.tool_limit.reached" and limit["total_calls"] == 20
+    assert loop["request_id"] == limit["request_id"] == records[0]["request_id"]
+    assert "private-" not in str(records)
+
+
+def test_budget_incidents(events, monkeypatch):
+    from app.config import get_settings
+    from app.db import SessionLocal
+    from app.models import AgentSession
+    from app.session_budgets import BudgetExceeded, SessionBudgets
+
+    sid = uuid4()
+    with SessionLocal.begin() as db:
+        db.add(AgentSession(id=sid, source="web"))
+    for key in ("token_request_limit", "token_window_limit", "token_session_limit"):
+        monkeypatch.setattr(get_settings(), key, 10)
+    budgets = SessionBudgets()
+    with log_message("web", has_image=False, session_id=str(sid)):
+        budgets.charge(*budgets.before_request(str(sid)), 9, 2)
+        with pytest.raises(BudgetExceeded):
+            budgets.before_request(str(sid))
+    records = [r for r in events() if "incident_id" in r]
+    assert [r["event"] for r in records] == ["agent.token_budget.exceeded"] * 3 + [
+        "agent.request.blocked"
+    ]
+    assert [r["budget_scope"] for r in records] == ["request", "session", "window", "session"]
+    assert all(r["total_tokens"] == 11 and r["limit"] == 10 for r in records)
+
+
+def test_invalid_detector_payload_does_not_break_chat(events):
+    from app.event_logging import report_incident
+
+    report_incident("security.spam.detected", "spam", "low", points="private-value")
+    [record] = events()
+    assert record["event"] == "incident.validation_failed"
+    assert "private-value" not in str(record)
 
 
 def install_hermes(monkeypatch, *, prompt_error=None, rendezvous=None):
@@ -189,6 +351,7 @@ def test_telegram_photos_omit_caption_chat_id_and_attachment(
 
 
 def test_parallel_acp_updates_preserve_message_and_trace_context(monkeypatch, events):
+    monkeypatch.setattr(hermes_manager, "budgets", None)
     async def scenario():
         both_started = asyncio.Event()
         waiting = 0
@@ -266,6 +429,7 @@ def test_logger_only_outputs_allowed_fields(events):
 
 
 def test_prompt_waits_for_queued_acp_notifications(monkeypatch, events):
+    monkeypatch.setattr(hermes_manager, "budgets", None)
     async def scenario():
         callbacks = HermesCallbacks()
 

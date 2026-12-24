@@ -2,7 +2,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     ports:
-      - "5432:5432"
+      - "5433:5432"
     environment:
       # The service (operational) database only. The agent's own database
       # (mai_agent) and the synthetic ФИС ГИА database (mai_fis_gia) are
@@ -29,12 +29,17 @@ services:
       HERMES_CWD: ${HERMES_CWD:-/app}
       ACP_STARTUP_TIMEOUT_SECONDS: ${ACP_STARTUP_TIMEOUT_SECONDS:-180}
       ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-600}
+      TOKEN_REQUEST_LIMIT: ${TOKEN_REQUEST_LIMIT:-100000}
+      TOKEN_WINDOW_LIMIT: ${TOKEN_WINDOW_LIMIT:-300000}
+      TOKEN_SESSION_LIMIT: ${TOKEN_SESSION_LIMIT:-1000000}
+      TOKEN_WINDOW_SECONDS: ${TOKEN_WINDOW_SECONDS:-60}
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
       HERMES_IDLE_TIMEOUT_SECONDS: ${HERMES_IDLE_TIMEOUT_SECONDS:-900}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://backend:8000/mcp}
       LLM_BASE_URL: ${LLM_BASE_URL:-${QWEN_BASE_URL:-https://api-ai.mai.ru/v1}}
       LLM_API_KEY: ${LLM_API_KEY:-${QWEN_API_KEY:-}}
       OPENAI_API_KEY: ${LLM_API_KEY:-${QWEN_API_KEY:-}}
+      MODERATION_DIR: /var/lib/mai-moderation
       HERMES_MODEL: ${HERMES_MODEL:-${QWEN_MODEL:-deepseek-v4.1-flash}}
       HERMES_BASE_URL: ${HERMES_BASE_URL:-${LLM_BASE_URL:-${QWEN_BASE_URL:-https://api-ai.mai.ru/v1}}}
       HERMES_REASONING_EFFORT: ${HERMES_REASONING_EFFORT:-low}
@@ -58,10 +63,16 @@ services:
       - ./certs:/app/certs:ro
       # Hermes session store (state.db) + MEMORY.md: must survive container
       # recreation so agent sessions and long-term memory persist.
+      - moderation_data:/var/lib/mai-moderation
       - hermes_home:/root/.hermes
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      default: {}
+      monitoring:
+        aliases:
+          - mai-agent-backend
 
   frontend:
     build:
@@ -74,4 +85,11 @@ services:
 
 volumes:
   postgres_data:
+  moderation_data:
   hermes_home:
+
+networks:
+  default: {}
+  monitoring:
+    external: true
+    name: monitoring
