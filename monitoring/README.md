@@ -85,8 +85,33 @@ docker compose --profile ai down
 ```
 
 Не добавляй `-v`, если нужно сохранить метрики и дашборды.
-Loki, автоматические расследования алертов и вывод ответов Holmes внутри Grafana
-в этом этапе не настроены.
+Автоматические расследования алертов и вывод ответов Holmes внутри Grafana пока не настроены.
+
+## Поиск инцидентов в Grafana
+
+Перед пересборкой проверь настройки backend в .env, включая ключ модели.
+Команды выполняются из корня репозитория.
+
+```bash
+docker network inspect monitoring >/dev/null 2>&1 || docker network create monitoring
+docker compose -f docker-compose.yml -f compose.logs.yml up -d --build backend loki alloy
+docker compose -f monitoring/compose.yaml up -d prometheus grafana
+```
+
+Alloy читает JSON-события контейнера backend и передаёт их в Loki.
+Grafana подключается к Loki через общую сеть monitoring.
+Открой Grafana → Explore, выбери Loki и выполни запрос за период с тестовым спамом.
+
+```logql
+{service="mai-agent-backend"} | json | event="security.spam.detected"
+```
+
+Скопируй request_id из события и подставь его вместо REQUEST_ID,
+чтобы увидеть связанные события, включая предупреждение при достижении порога.
+
+```logql
+{service="mai-agent-backend"} | json | request_id="REQUEST_ID"
+```
 
 ## Роли сотрудников
 

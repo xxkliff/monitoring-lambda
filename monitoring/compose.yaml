@@ -38,6 +38,9 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
   grafana:
+    networks:
+      - default
+      - monitoring
     image: grafana/grafana:latest
     restart: unless-stopped
     ports:
