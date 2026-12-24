@@ -1,0 +1,81 @@
+"""Проверка сообщений в веб-чате и Telegram."""
+
+from dataclasses import dataclass
+from functools import partial
+from uuid import UUID
+
+from app import metrics
+from app.db import SessionLocal
+from app.detectors.warn_counter import WarnCounter
+from app.hermes_client import hermes_manager
+from app.models import AgentSession
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str
+    score: int
+
+    @property
+    def warning(self) -> str:
+        if self.action != "warn":
+            return ""
+        return (
+            f"Предупреждение. Баллы за нарушения — {self.score}. "
+            f"При достижении {WarnCounter.ban_limit} баллов чат будет закрыт.\n\n"
+        )
+
+
+class ModerationManager:
+    SPAM_POINTS = 3
+    PROFANITY_POINTS = 1
+
+    @staticmethod
+    def reset(session: AgentSession) -> None:
+        # /new сохраняет UUID Telegram, но начинает отдельный диалог.
+        session.moderation_epoch += 1
+        session.moderation_score = 0
+        session.moderation_warned = False
+
+    async def check(self, channel: str, session_id: str, text: str) -> Decision:
+        return await self._apply(channel, UUID(session_id), text=text)
+
+    async def _apply(
+        self, channel: str, sid: UUID, *, text: str = "", epoch: int | None = None
+    ) -> Decision:
+        # Блокируем строку только на время обновления. Внутри транзакции нет await.
+        with SessionLocal.begin() as db:
+            session = db.get(AgentSession, sid, with_for_update=True)
+            if session is None or (epoch is not None and epoch != session.moderation_epoch):
+                return Decision("terminate", 0)
+            counter = WarnCounter(session.moderation_score, session.moderation_warned)
+            if counter.terminated:
+                return Decision("terminate", counter.score)
+
+            if epoch is None:
+                key = f"{sid}:{session.moderation_epoch}"
+                if metrics.record_message(channel, key):
+                    counter.add_points(self.SPAM_POINTS)
+                if not counter.terminated:
+                    # Для локального совпадения начисляем сразу. Для модели — в callback.
+                    on_match = partial(self._apply, channel, sid, epoch=session.moderation_epoch)
+                    if metrics.monitor_text(channel, text, on_match):
+                        counter.add_points(self.PROFANITY_POINTS)
+            else:
+                counter.add_points(self.PROFANITY_POINTS)
+
+            action = counter.check_status()
+            # Асинхронное предупреждение показываем при следующем запросе.
+            if action == "warn" and epoch is None:
+                counter.warned = True
+            session.moderation_score = counter.score
+            session.moderation_warned = counter.warned
+
+        if counter.terminated or (action == "warn" and epoch is None):
+            metrics.ACTIONS.labels(channel=channel, action=action).inc()
+        if counter.terminated:
+            await hermes_manager.close_session(str(sid))
+        return Decision(action, counter.score)
+
+
+moderation_manager = ModerationManager()

@@ -7,9 +7,12 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from fastapi import FastAPI, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
+from fastapi.responses import Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.config import get_settings
 from app.db import engine
+from app.detectors.traffic import TrafficMiddleware
 from app.hermes_client import hermes_manager
 from app.mcp_tools import mcp
 from app.routers import chat
@@ -45,8 +48,13 @@ async def lifespan(app: FastAPI):
             await hermes_manager.close_all()
 
 
-app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app = FastAPI(
+    title=settings.app_name,
+    lifespan=lifespan,
+    telemetry={"logs": False},
+)
 
+app.add_middleware(TrafficMiddleware)
 app.include_router(chat.router)
 
 
@@ -67,6 +75,13 @@ def readiness() -> dict[str, str]:
     if current != expected:
         raise HTTPException(status_code=503, detail="Database migrations are pending")
     return {"status": "ready"}
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(
+        content=generate_latest(),
+        headers={"Content-Type": CONTENT_TYPE_LATEST}
+    )
 
 
 try:

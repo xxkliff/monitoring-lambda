@@ -18,6 +18,8 @@ from uuid import UUID
 from app.config import get_settings
 from app.db import get_db
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
+from app.detectors.moderation_manager import moderation_manager
+from app.session_budgets import BudgetExceeded
 from app.models import AgentSession
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -127,6 +129,9 @@ async def send_message(
         content_blocks = {"data": payload.image.data, "mime_type": payload.image.mime_type}
         prompt_text = with_image_instruction(payload.content)
 
+    decision = await moderation_manager.check("web", str(session.id), payload.content)
+    if decision.action == "terminate":
+        raise HTTPException(status_code=403, detail="Чат закрыт за нарушения. Создайте новый чат.")
     try:
         response, used_hermes_session_id = await hermes_manager.prompt(
             str(session.id),
@@ -134,16 +139,18 @@ async def send_message(
             prompt_text,
             content_blocks=content_blocks,
         )
+    except BudgetExceeded as exc:
+        raise HTTPException(status_code=429, detail=decision.warning + str(exc)) from exc
     except HermesUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=decision.warning + str(exc)) from exc
     if used_hermes_session_id and used_hermes_session_id != session.hermes_session_id:
         # Stale session after a restart: the manager fell back to a fresh
         # Hermes session — persist it for the next message.
         session.hermes_session_id = used_hermes_session_id
     db.commit()
     if not response:
-        raise HTTPException(status_code=502, detail="Hermes returned an empty response")
-    return {"role": "assistant", "content": response}
+        raise HTTPException(status_code=502, detail=decision.warning + "Hermes returned an empty response")
+    return {"role": "assistant", "content": decision.warning + response}
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

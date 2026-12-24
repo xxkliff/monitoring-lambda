@@ -29,10 +29,16 @@ from acp.schema import (
     RequestPermissionResponse,
     ImageContentBlock,
     TextContentBlock,
+    ToolCallStart,
+    ToolCallProgress,
     UserMessageChunk,
 )
 
+from app import metrics
 from app.config import get_settings
+from app.detectors.tool_loop import ToolLoopDetector
+from app.session_budgets import SessionBudgets
+from app.metrics import calculate_delta, record_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +80,38 @@ class HermesCallbacks(Client):
         self.messages: list[str] = []
         self.replay: list[dict[str, str]] = []
         self.replaying = False
+        self.tool_loop = ToolLoopDetector()
+        self._turn_session: str | None = None
+        self._calls: dict[str, bool] = {}
+
+    def begin_turn(self, session_id: str) -> None:
+        self._turn_session = session_id
+        self._calls.clear()
+        self.tool_loop.reset()
+
+    def end_turn(self) -> None:
+        metrics.TOOL_CALLS_PER_TURN.observe(self.tool_loop.total_calls)
+        self._turn_session = None
+        self._calls.clear()
+        self.tool_loop.reset()
+
+    def _track_tool(self, update: ToolCallStart | ToolCallProgress) -> None:
+        # Один ID может встретиться на старте и в нескольких обновлениях статуса.
+        call_id = update.tool_call_id
+        if isinstance(update, ToolCallStart) and call_id not in self._calls:
+            self._calls[call_id] = False
+            metrics.TOOL_CALLS.inc()
+            args = update.raw_input if isinstance(update.raw_input, dict) else None
+            # Заголовок ACP тоже может содержать фрагмент запроса.
+            title = ToolLoopDetector._fingerprint({"title": update.title})
+            if self.tool_loop.check(title, args):
+                metrics.TOOL_LOOPS.inc()
+            if self.tool_loop.total_calls == self.tool_loop.total_limit:
+                metrics.TOOL_LIMIT.inc()
+        if update.status in ("failed", "completed") and self._calls.get(call_id) is False:
+            self._calls[call_id] = True
+            if update.status == "failed":
+                metrics.TOOL_ERRORS.inc()
 
     def _append_replay(self, role: str, delta: str) -> None:
         if self.replay and self.replay[-1]["role"] == role:
@@ -87,6 +125,10 @@ class HermesCallbacks(Client):
                 self._append_replay("user", update.content.text)
             elif isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
                 self._append_replay("assistant", update.content.text)
+            return
+        if isinstance(update, (ToolCallStart, ToolCallProgress)):
+            if self._turn_session == session_id:
+                self._track_tool(update)
             return
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
             self.messages.append(update.content.text)
@@ -111,6 +153,8 @@ class HermesProcess:
     #: Transcript for UI history: seeded from the session/load replay and
     #: appended to after each prompt turn.
     history: list[dict[str, str]] = field(default_factory=list)
+    previous_input_tokens: int = 0
+    previous_output_tokens: int = 0
 
 
 @dataclass
@@ -120,7 +164,8 @@ class SessionLock:
 
 
 class HermesClientManager:
-    def __init__(self) -> None:
+    def __init__(self, budgets: SessionBudgets | None = None) -> None:
+        self.budgets = budgets
         self._processes: dict[str, HermesProcess] = {}
         self._locks: dict[str, SessionLock] = {}
         self._starting = 0
@@ -294,6 +339,8 @@ class HermesClientManager:
         content_blocks: dict[str, str] | None = None,
     ) -> tuple[str, str]:
         async with self._session(session_id):
+            # Один и тот же lock сериализует проверку, обращение и списание.
+            ticket = self.budgets.before_request(session_id) if self.budgets else None
             entry = await self._open(session_id, hermes_session_id)
             entry.callbacks.messages.clear()
             prompt_blocks: list[Any] = [TextContentBlock(type="text", text=text)]
@@ -305,6 +352,7 @@ class HermesClientManager:
                         mime_type=content_blocks["mime_type"],
                     )
                 )
+            entry.callbacks.begin_turn(entry.session_id)
             try:
                 response = await asyncio.wait_for(
                     entry.connection.prompt(session_id=entry.session_id, prompt=prompt_blocks),
@@ -321,7 +369,35 @@ class HermesClientManager:
                 )
                 raise HermesUnavailableError(detail) from exc
             finally:
+                entry.callbacks.end_turn()
                 entry.last_used = monotonic()
+            usage = getattr(response, "usage", None)
+
+            if usage is not None:
+                current_input = usage.input_tokens
+                current_output = usage.output_tokens
+
+                # TODO: вычислить прирост входных токенов.
+                # Используй calculate_delta и
+                # entry.previous_input_tokens.
+                input_delta = calculate_delta(
+                    current_input,
+                    entry.previous_input_tokens,
+                )
+
+                output_delta = calculate_delta(
+                    current_output,
+                    entry.previous_output_tokens,
+                )
+
+                record_tokens(input_delta, output_delta)
+                # TODO: сохранить текущие значения в:
+                # entry.previous_input_tokens
+
+                entry.previous_input_tokens = current_input
+                entry.previous_output_tokens = current_output
+                if ticket is not None:
+                    self.budgets.charge(*ticket, input_delta, output_delta)
             if response.stop_reason == "cancelled":
                 raise HermesUnavailableError("Hermes ACP prompt was cancelled")
             if response.stop_reason not in ("end_turn", "max_tokens"):
@@ -377,4 +453,4 @@ class HermesClientManager:
                 await self._close_unlocked(session_id)
 
 
-hermes_manager = HermesClientManager()
+hermes_manager = HermesClientManager(budgets=SessionBudgets())

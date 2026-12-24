@@ -26,6 +26,8 @@ from app.hermes_client import (
     hermes_manager,
     with_image_instruction,
 )
+from app.detectors.moderation_manager import moderation_manager
+from app.session_budgets import BudgetExceeded
 from app.models import AgentSession
 from app.telegram_checkpoint import read_checkpoint, save_checkpoint
 
@@ -276,7 +278,12 @@ class TelegramService:
                 # reset_session opens a FRESH Hermes session and terminates
                 # the previous live process; start_session would keep the
                 # running process (and its context) when one already exists.
-                session.hermes_session_id = await hermes_manager.reset_session(str(session.id))
+                fresh_id = await hermes_manager.reset_session(str(session.id))
+                # Пока ждали Hermes, старый запрос мог обновить расход и баллы.
+                db.refresh(session, with_for_update=True)
+                session.hermes_session_id = fresh_id
+                moderation_manager.reset(session)
+                session.total_tokens = 0
             except HermesUnavailableError as exc:
                 db.commit()
                 await self._send(token, chat_id, f"Агент временно недоступен: {exc}")
@@ -341,6 +348,10 @@ class TelegramService:
             await self._send(token, chat_id, "Агент временно недоступен: попробуйте позже.")
             return
         app_session_id, hermes_session_id = session_ids
+        decision = await moderation_manager.check("telegram", app_session_id, text)
+        if decision.action == "terminate":
+            await self._send(token, chat_id, "Чат закрыт за нарушения. Начните новый командой /new.")
+            return
         prompt_text = with_image_instruction(text) if content_blocks is not None else text
         logger.info("Telegram hermes prompt start: session=%s", app_session_id)
         t1 = datetime.now(UTC)
@@ -351,12 +362,15 @@ class TelegramService:
                 prompt_text,
                 content_blocks=content_blocks,
             )
+        except BudgetExceeded as exc:
+            await self._send(token, chat_id, decision.warning + str(exc))
+            return
         except HermesUnavailableError as exc:
             logger.warning(
                 "Telegram hermes prompt failed after %s: %s",
                 (datetime.now(UTC) - t1).total_seconds(), exc,
             )
-            await self._send(token, chat_id, f"Агент временно недоступен: {exc}")
+            await self._send(token, chat_id, decision.warning + f"Агент временно недоступен: {exc}")
             return
         logger.info(
             "Telegram hermes prompt done in %.1fs, response_len=%d",
@@ -369,9 +383,9 @@ class TelegramService:
                 app_session_id, used_hermes_session_id,
             )
         if not response:
-            await self._send(token, chat_id, "Hermes вернул пустой ответ.")
+            await self._send(token, chat_id, decision.warning + "Hermes вернул пустой ответ.")
             return
-        await self._send(token, chat_id, response)
+        await self._send(token, chat_id, decision.warning + response)
         logger.info(
             "Telegram answer complete in %.1fs: chat=%s",
             (datetime.now(UTC) - t0).total_seconds(), chat_id,

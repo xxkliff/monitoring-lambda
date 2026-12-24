@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     hermes_cwd: str = "."
     acp_startup_timeout_seconds: int = 60
     acp_prompt_timeout_seconds: int = 600
+    token_request_limit: int = Field(default=100_000, ge=1)
+    token_window_limit: int = Field(default=300_000, ge=1)
+    token_session_limit: int = Field(default=1_000_000, ge=1)
+    token_window_seconds: int = Field(default=60, ge=1)
     hermes_max_processes: int = Field(default=8, ge=1)
     hermes_idle_timeout_seconds: int = Field(default=900, ge=1)
     mcp_public_url: str = "http://localhost:8000/mcp"
