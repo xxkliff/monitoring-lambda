@@ -41,7 +41,10 @@ from acp.task.state import MessageStateStore
 from acp.task.supervisor import TaskSupervisor
 
 from app.config import get_settings
-from app.event_logging import log_event, log_operation
+from app import metrics
+from app.event_logging import log_event, log_operation, report_incident
+from app.detectors.tool_loop import ToolLoopDetector
+from app.session_budgets import BudgetExceeded, SessionBudgets
 
 _STOP_REASONS = get_args(StopReason)
 
@@ -108,13 +111,20 @@ class HermesCallbacks(Client):
         self._prompt_context: Context | None = None
         self._tool_calls: dict[str, tuple[int, str, bool]] = {}
 
-    def begin_prompt(self) -> None:
+        self.tool_loop = ToolLoopDetector()
+        self._turn_session: str | None = None
+
+    def begin_prompt(self, session_id: str | None = None) -> None:
+        self._turn_session = session_id
         self.messages.clear()
         self._prompt_context = copy_context()
 
     def end_prompt(self) -> None:
         self._prompt_context = None
         self._tool_calls.clear()
+        self._turn_session = None
+        metrics.TOOL_CALLS_PER_TURN.observe(self.tool_loop.total_calls)
+        self.tool_loop.reset()
 
     def _log_tool_update(self, update: ToolCallStart | ToolCallProgress) -> None:
         context = self._prompt_context
@@ -125,12 +135,15 @@ class HermesCallbacks(Client):
             tool = (len(self._tool_calls) + 1, update.kind or "other", False)
             self._tool_calls[tool_id] = tool
             context.run(log_event, "hermes.tool.started", tool_number=tool[0], tool_kind=tool[1])
+            context.run(self._track_start, update)
 
         tool = self._tool_calls.get(tool_id)
         if tool is None or tool[2] or update.status not in {"completed", "failed"}:
             return
         number, kind, _ = tool
         self._tool_calls[tool_id] = (number, kind, True)
+        if update.status == "failed":
+            metrics.TOOL_ERRORS.inc()
         context.run(
             log_event,
             "hermes.tool.finished",
@@ -140,6 +153,25 @@ class HermesCallbacks(Client):
             outcome="error" if update.status == "failed" else "ok",
             tool_status=update.status,
         )
+
+    def _track_start(self, update: ToolCallStart) -> None:
+        metrics.TOOL_CALLS.inc()
+        loop = self.tool_loop
+        args = update.raw_input if isinstance(update.raw_input, dict) else None
+        title = loop._fingerprint({"title": update.title})
+        if loop.check(title, args):
+            metrics.TOOL_LOOPS.inc()
+            report_incident(
+                "agent.tool_loop.detected", "tool_loop", "high",
+                repeat_count=loop.repeat_count, total_calls=loop.total_calls,
+                threshold=loop.repeat_limit,
+            )
+        if loop.total_calls == loop.total_limit:
+            metrics.TOOL_LIMIT.inc()
+            report_incident(
+                "agent.tool_limit.reached", "tool_loop", "medium",
+                total_calls=loop.total_calls, limit=loop.total_limit,
+            )
 
     def _append_replay(self, role: str, delta: str) -> None:
         if self.replay and self.replay[-1]["role"] == role:
@@ -157,7 +189,8 @@ class HermesCallbacks(Client):
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
             self.messages.append(update.content.text)
         elif isinstance(update, (ToolCallStart, ToolCallProgress)):
-            self._log_tool_update(update)
+            if self._turn_session is None or session_id == self._turn_session:
+                self._log_tool_update(update)
 
     async def request_permission(self, session_id: str, tool_call: Any, options: Any, **kwargs: Any):
         return RequestPermissionResponse(outcome={"outcome": "cancelled"})
@@ -179,6 +212,8 @@ class HermesProcess:
     #: Transcript for UI history: seeded from the session/load replay and
     #: appended to after each prompt turn.
     history: list[dict[str, str]] = field(default_factory=list)
+    previous_input_tokens: int = 0
+    previous_output_tokens: int = 0
 
 
 @dataclass
@@ -188,7 +223,8 @@ class SessionLock:
 
 
 class HermesClientManager:
-    def __init__(self) -> None:
+    def __init__(self, budgets: SessionBudgets | None = None) -> None:
+        self.budgets = budgets
         self._processes: dict[str, HermesProcess] = {}
         self._locks: dict[str, SessionLock] = {}
         self._starting = 0
@@ -380,7 +416,11 @@ class HermesClientManager:
         with log_operation("hermes.prompt") as operation:
             async with self._session(session_id):
                 try:
+                    ticket = self.budgets.before_request(session_id) if self.budgets else None
                     entry = await self._open(session_id, hermes_session_id)
+                except BudgetExceeded:
+                    operation.error_code = "token_budget_exceeded"
+                    raise
                 except HermesUnavailableError as exc:
                     if not isinstance(exc.__cause__, TimeoutError):
                         operation.error_code = "hermes_unavailable"
@@ -394,7 +434,7 @@ class HermesClientManager:
                             mime_type=content_blocks["mime_type"],
                         )
                     )
-                entry.callbacks.begin_prompt()
+                entry.callbacks.begin_prompt(entry.session_id)
                 try:
                     async with asyncio.timeout(get_settings().acp_prompt_timeout_seconds):
                         response = await entry.connection.prompt(session_id=entry.session_id, prompt=prompt_blocks)
@@ -411,6 +451,15 @@ class HermesClientManager:
                 finally:
                     entry.callbacks.end_prompt()
                     entry.last_used = monotonic()
+                usage = getattr(response, "usage", None)
+                if usage is not None:
+                    incoming = metrics.calculate_delta(usage.input_tokens, entry.previous_input_tokens)
+                    outgoing = metrics.calculate_delta(usage.output_tokens, entry.previous_output_tokens)
+                    entry.previous_input_tokens = usage.input_tokens
+                    entry.previous_output_tokens = usage.output_tokens
+                    metrics.record_tokens(incoming, outgoing)
+                    if ticket is not None:
+                        self.budgets.charge(*ticket, incoming, outgoing)
                 if response.stop_reason in _STOP_REASONS:
                     operation.stop_reason = response.stop_reason
                 if response.stop_reason == "cancelled":
@@ -467,4 +516,4 @@ class HermesClientManager:
                 await self._close_unlocked(session_id)
 
 
-hermes_manager = HermesClientManager()
+hermes_manager = HermesClientManager(budgets=SessionBudgets())

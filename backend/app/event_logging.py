@@ -203,6 +203,14 @@ def log_incident(
     return incident_id
 
 
+def report_incident(event: str, detector: str, severity: str, **fields: str | int) -> None:
+    """Do not interrupt a chat or expose submitted fields on validation failure."""
+    try:
+        log_incident(event, detector, severity, **fields)
+    except (TypeError, ValueError):
+        log_event("incident.validation_failed", logging.ERROR, error_code="invalid_incident")
+
+
 @contextmanager
 def log_operation(event: str, **fields: str | bool) -> Iterator[Operation]:
     operation = Operation()
