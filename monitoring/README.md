@@ -112,3 +112,8 @@ Grafana подключается к Loki через общую сеть monitori
 ```logql
 {service="mai-agent-backend"} | json | request_id="REQUEST_ID"
 ```
+
+## Роли сотрудников
+
+[Демонстрация и установка Bash-интерфейса](access/README.md). В каталоге `monitoring`
+выполните `bash access/demo.sh`, чтобы проверить роли без изменения пользователей Ubuntu.
