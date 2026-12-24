@@ -135,6 +135,28 @@ python -m app.synthetic_ege_registry fixtures/synthetic_ege_registry.json
 3. **Telegram**: отправить боту `/start`, затем вопрос — ответ от того же агента. Команда `/new` начинает новый диалог с чистым контекстом (создаётся новая сессия Hermes, предыдущая история не переносится).
 4. **Восстановление**: после `docker compose restart backend` история диалога восстанавливается — она хранится в хранилище Hermes (volume `hermes_home`), а не в памяти процесса.
 
+## Логи агента в Loki
+
+Чтобы запустить приложение с локальным сбором логов, подключите второй файл Compose:
+
+```powershell
+docker compose -f docker-compose.yml -f compose.logs.yml up --build -d
+```
+
+Backend выводит события в JSON. Alloy читает логи контейнера `backend` текущего проекта Compose и отправляет события в Loki. Адрес приёма задаётся через `LOKI_PUSH_URL`. По умолчанию он указывает на локальный сервис `loki`, чей API доступен на хосте через `http://127.0.0.1:3100`. Порт на хосте можно поменять через `LOKI_PORT`. При использовании общего Loki укажите его адрес и запускайте `backend`, `frontend` и `alloy`, опустив локальный сервис `loki`:
+
+```powershell
+docker compose -f docker-compose.yml -f compose.logs.yml up --build -d backend frontend alloy
+```
+
+Отправьте сообщение в Web или Telegram, затем найдите `request_id` в JSON-записи `message.started` из `docker compose logs backend`. По этому полю в Loki можно найти события приёма, вызова Hermes и завершения запроса. Метка `env` берётся из `APP_ENV`.
+
+```logql
+{service="mai-agent-backend", env="development"} | json | request_id="<request_id>"
+```
+
+Для поиска нескольких запросов одного диалога используйте поле `conversation_id`. Это псевдоним сессии. `trace_id` и `span_id` появляются при наличии активной трассы OpenTelemetry. Записи содержат статусы инструментов из ACP, длительность и коды ошибок. Тексты сообщений, вложения, параметры и ответы инструментов в Loki не передаются.
+
 ## Обновление после изменений в репозитории
 
 ```powershell
