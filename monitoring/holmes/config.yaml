@@ -1,0 +1,38 @@
+model: monitoring
+max_steps: 10
+toolsets:
+  prometheus/metrics:
+    enabled: true
+    config:
+      prometheus_url: http://prometheus:9090
+  grafana/dashboards:
+    enabled: true
+    config:
+      api_url: http://grafana:3000
+      external_url: http://localhost:3000
+      api_key: "{{ env.GRAFANA_API_KEY }}"
+      enable_rendering: false
+  bash:
+    enabled: false
+  kubernetes/core:
+    enabled: false
+  kubernetes/logs:
+    enabled: false
+  kubernetes/live-metrics:
+    enabled: false
+  kubernetes/kube-prometheus-stack:
+    enabled: false
+  docker/core:
+    enabled: false
+  helm/core:
+    enabled: false
+  internet:
+    enabled: false
+  connectivity_check:
+    enabled: false
+  confluence:
+    enabled: false
+  skills:
+    enabled: false
+  core_investigation:
+    enabled: false
