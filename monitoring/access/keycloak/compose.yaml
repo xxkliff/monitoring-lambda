@@ -1,6 +1,7 @@
 name: mai-keycloak
 services:
   keycloak:
+    restart: unless-stopped
     image: quay.io/keycloak/keycloak:26.8.4
     command: ["start-dev", "--import-realm"]
     ports:
