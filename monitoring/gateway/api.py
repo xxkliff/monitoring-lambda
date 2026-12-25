@@ -4,6 +4,8 @@ import sqlite3
 from contextlib import closing
 from urllib.request import urlopen
 
+from uuid import UUID
+import chat
 import jwt
 from fastapi import FastAPI, HTTPException, Request
 
@@ -68,3 +70,39 @@ def read(action: str, request: Request):
         raise HTTPException(503, "Service unavailable") from exc
     finally:
         print(json.dumps(audit), flush=True)
+
+
+@app.post("/chat")
+async def chat_request(request: Request):
+    audit = {"event": "access", "action": "chat", "result": "denied"}
+    try:
+        sub, role = identity(request.headers.get("authorization", ""))
+        audit.update(subject=sub, role=role)
+        if role not in ("analyst", "admin"):
+            raise HTTPException(403, "Analyst role required")
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 10000:
+                raise HTTPException(413, "Question too large")
+            raw.extend(chunk)
+        try:
+            body = chat.Question.model_validate_json(raw)
+        except ValueError:
+            raise HTTPException(422, "Invalid question") from None
+        result = await chat.ask(sub, body)
+        audit["result"] = "ok"
+        return result
+    except HTTPException as exc:
+        audit["status"] = exc.status_code
+        raise
+    finally:
+        print(json.dumps(audit), flush=True)
+
+
+@app.delete("/chat/{cid}")
+async def clear_chat(cid: UUID, request: Request):
+    sub, role = identity(request.headers.get("authorization", ""))
+    if role not in ("analyst", "admin"):
+        raise HTTPException(403, "Analyst role required")
+    chat.history.pop((sub, cid), None)
+    return {"cleared": True}
