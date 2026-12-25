@@ -1,0 +1,45 @@
+groups:
+  - name: mai-detectors
+    interval: 30s
+    rules:
+      - alert: MaiTrafficSpike
+        expr: sum(rate(mai_http_requests_total{job="mai-agent"}[2m])) > 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP traffic above 20 requests per second"
+      - alert: MaiHighErrorRate
+        expr: |
+          (sum(rate(mai_http_errors_total{job="mai-agent"}[5m]))
+            / sum(rate(mai_http_requests_total{job="mai-agent"}[5m])) > 0.05)
+          and sum(increase(mai_http_requests_total{job="mai-agent"}[5m])) >= 100
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HTTP 5xx ratio above 5 percent"
+      - alert: MaiToolLoop
+        expr: sum(increase(mai_tool_loops_total{job="mai-agent"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated identical tool calls detected"
+      - alert: MaiChatRateLimited
+        expr: sum by (channel) (increase(mai_messages_rate_limited_total{job="mai-agent"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat message limit reached"
+      - alert: MaiTokenBudgetExceeded
+        expr: sum by (scope) (increase(mai_token_budget_exceeded_total{job="mai-agent"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Token budget exceeded"
+      - alert: MaiSessionTerminated
+        expr: sum by (channel) (increase(mai_moderation_actions_total{job="mai-agent",action="terminate"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat closed by moderation"
