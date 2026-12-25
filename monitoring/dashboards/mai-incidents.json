@@ -1,0 +1,40 @@
+{
+  "uid": "mai-incidents",
+  "title": "MAI · Incident Explorer",
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Инциденты MAI-Agent",
+      "type": "logs",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 18
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"mai-agent-backend\"} | json | incident_id!=\"\" | __error__=\"\"",
+          "queryType": "range"
+        }
+      ]
+    }
+  ]
+}

@@ -12,3 +12,8 @@ scrape_configs:
 
 rule_files:
   - detectors.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]

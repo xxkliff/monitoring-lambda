@@ -1,0 +1,11 @@
+route:
+  receiver: investigations
+  group_by: [alertname, channel, scope]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+receivers:
+  - name: investigations
+    webhook_configs:
+      - url: http://receiver:8081/events
+        send_resolved: true

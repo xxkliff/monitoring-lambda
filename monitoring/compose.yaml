@@ -1,5 +1,23 @@
 name: monitoring-lab
 services:
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address="]
+    restart: unless-stopped
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alert_data:/alertmanager
+  receiver:
+    image: mai-agent-backend:latest
+    command: ["uvicorn", "receiver:app", "--host", "0.0.0.0", "--port", "8081"]
+    working_dir: /gateway
+    restart: unless-stopped
+    networks: [default, monitoring]
+    environment:
+      AUTO_INVESTIGATE: ${AUTO_INVESTIGATE:-0}
+    volumes:
+      - ./gateway:/gateway:ro
+      - incident_data:/data
   holmes:
     image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/holmes@sha256:e17b24d30afb70d1808fd1c03a6c2520b6e91d3cabde25e88872ccedada5f7e2
     profiles: ["ai"]
@@ -55,6 +73,8 @@ services:
       - ./provisioning:/etc/grafana/provisioning:ro
       - ./dashboards:/var/lib/mai-dashboards:ro
 volumes:
+  alert_data:
+  incident_data:
   prometheus_data:
   grafana_data:
 
