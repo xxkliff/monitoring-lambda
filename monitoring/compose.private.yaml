@@ -1,0 +1,6 @@
+# Apply together with compose.yaml and compose.access.yaml.
+services:
+  holmes:
+    ports: !reset []
+  prometheus:
+    ports: !reset []

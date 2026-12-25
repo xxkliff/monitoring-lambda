@@ -1,0 +1,10 @@
+# Apply together with docker-compose.yml and compose.logs.yml.
+services:
+  postgres:
+    ports: !reset []
+  loki:
+    ports: !reset []
+  backend:
+    ports: !override ["127.0.0.1:8000:8000"]
+  frontend:
+    ports: !override ["127.0.0.1:5173:80"]

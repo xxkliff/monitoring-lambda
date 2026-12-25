@@ -1,0 +1,15 @@
+services:
+  access-api:
+    image: mai-agent-backend:latest
+    command: ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
+    working_dir: /gateway
+    restart: unless-stopped
+    networks: [default, identity]
+    ports: ["127.0.0.1:8100:8100"]
+    volumes:
+      - ./gateway:/gateway:ro
+      - incident_data:/data:ro
+networks:
+  identity:
+    external: true
+    name: mai-keycloak_default
