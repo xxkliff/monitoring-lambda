@@ -43,3 +43,10 @@ groups:
           severity: warning
         annotations:
           summary: "Chat closed by moderation"
+      - alert: MaiAgentDown
+        expr: up{job="mai-agent"} == 0 or absent(up{job="mai-agent"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MAI-Agent metrics unavailable"

@@ -70,3 +70,37 @@ loki.write "monitoring" {
     url = sys.env("LOKI_PUSH_URL")
   }
 }
+
+discovery.docker "access" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.service=access-api"]
+  }
+}
+
+discovery.relabel "access" {
+  targets = discovery.docker.access.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex = "monitoring-lab"
+    action = "keep"
+  }
+}
+
+loki.source.docker "access" {
+  host = "unix:///var/run/docker.sock"
+  targets = discovery.relabel.access.output
+  forward_to = [loki.process.access.receiver]
+}
+
+loki.process "access" {
+  stage.static_labels {
+    values = { service = "mai-access-api" }
+  }
+  stage.match {
+    selector = `{service="mai-access-api"} != "access"`
+    action = "drop"
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
