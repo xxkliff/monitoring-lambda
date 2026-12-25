@@ -1,10 +1,16 @@
 # Apply together with docker-compose.yml and compose.logs.yml.
 services:
   postgres:
+    restart: unless-stopped
     ports: !reset []
   loki:
+    restart: unless-stopped
     ports: !reset []
   backend:
+    restart: unless-stopped
     ports: !override ["127.0.0.1:8000:8000"]
   frontend:
+    restart: unless-stopped
     ports: !override ["127.0.0.1:5173:80"]
+  alloy:
+    restart: unless-stopped

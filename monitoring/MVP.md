@@ -5,6 +5,30 @@
 Команды выполняются из корня MAI-Agent в Ubuntu. Требуется Docker Compose
 2.24.4 или новее, Python 3 с venv и OpenSSL.
 
+## Повторный запуск
+
+Из корня подготовленного проекта выполните `bash monitoring/start-mvp.sh`,
+затем `bash monitoring/access/login.sh`. Если стенд работает, достаточно второй команды.
+Для локального стенда скрипт использует параметры Compose и подхватывает недостающие
+ключи модели и Grafana из одноимённых существующих контейнеров. После их удаления
+потребуется заново предоставить ключи. Не удаляйте тома с данными. Прямые команды
+Compose без private-файлов могут снова открыть порты.
+
+## Чат с HolmesGPT
+
+В меню analyst или admin выберите 5. Попробуйте «Открой в Grafana mai-security,
+назови первую панель и её PromQL». Затем спросите «Что показывает этот запрос?».
+Enter отправляет вопрос, стрелки прокручивают историю, Ctrl+L начинает новый диалог,
+Esc возвращает в меню и запрашивает удаление контекста. Во время ответа клиент ждёт
+до 325 секунд. Ctrl+C завершает консоль и не гарантирует отмену уже оплаченного вызова.
+
+Access API проверяет подпись JWT и роль. Один сотрудник может отправить до 5 вопросов
+в минуту, один одновременно. Лимит вопроса 1500 знаков. Модель получает до 4 последних
+пар реплик, по 3000 знаков на предыдущий ответ. Через 15 минут простоя контекст
+недоступен и очищается при следующем запросе. Ограничения действуют в одном процессе.
+В Loki запрос `{service="mai-access-api"} | json` показывает аудит без текста вопросов.
+Внешний API МАИ получает запрос и выбранные моделью данные. Используйте синтетические данные.
+
 ## Чистая установка
 
 Подготовьте .env по .env.example и задайте пароль Postgres и ключ модели.
@@ -14,12 +38,18 @@
 
 ```bash
 docker network inspect monitoring >/dev/null 2>&1 || docker network create monitoring
-docker compose -f docker-compose.yml -f compose.logs.yml up -d --build
+docker compose -f docker-compose.yml -f compose.logs.yml -f compose.private.yaml up -d --build
 bash monitoring/access/keycloak/start.sh
+# После готовности Keycloak
+python3 monitoring/access/keycloak/grafana.py
 python3 -m venv ~/.local/share/mai-monitoring/venv
 ~/.local/share/mai-monitoring/venv/bin/python -m pip install 'httpx>=0.28,<1'
 cd monitoring
-docker compose -f compose.yaml -f compose.access.yaml up -d alertmanager receiver prometheus grafana access-api
+docker compose -f compose.yaml -f compose.access.yaml -f compose.private.yaml up -d alertmanager receiver prometheus grafana access-api
+# Подготовьте .env.holmes по README.md, после готовности Grafana выполните
+python3 holmes/setup_grafana.py
+cd ..
+bash monitoring/start-mvp.sh
 ```
 
 В новом realm клиент импортируется из шаблона. Для старого realm после
@@ -37,14 +67,13 @@ issuer должен быть http://localhost:8080/realms/mai-monitoring.
 После изменения прав обновите сеанс. Выход через 0. Старый скрипт
 monitoring.sh с группами Linux остаётся отдельным прототипом.
 Viewer получает состояние и алерты, analyst и admin также получают отчёты.
-Записи доступа смотрите в логах access-api. Вход в Grafana отдельный.
+Записи доступа смотрите в логах access-api. Пункт 3 открывает Grafana в системном браузере через Keycloak SSO. Для входа нужен email в профиле. Роли analyst и viewer получают Viewer, admin получает Admin организации. Секрет клиента хранится вне репозитория в ~/.config/mai-monitoring/grafana.env. После входа выход через 0, Esc или Ctrl+C завершает сеанс Keycloak и открывает http://localhost:3000/logout в системном браузере. Это закрывает текущую сессию Grafana в этом профиле, даже если там открыт другой аккаунт. Для других профилей или устройств выполните выход отдельно. При аварийном завершении процесса выход не гарантирован.
 
 Дашборды на http://localhost:3000 в папке MAI показывают обзор, состояние
-защиты и журнал. Для журнала нужен подключённый Loki. Правила проверяются
-в Prometheus на http://localhost:9090/alerts. Пустой журнал возможен до
+защиты и журнал. Для журнала нужен подключённый Loki. Активные алерты доступны в пункте 2. Пустой журнал возможен до
 первого инцидента. Для тестов правил без расходов модели запустите из monitoring
 `docker compose exec -T prometheus promtool check config /etc/prometheus/prometheus.yml`
-и `docker run --rm --network none -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus --entrypoint /bin/promtool prom/prometheus:latest test rules detectors.test.yml`.
+и `docker run --rm --network none -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus --entrypoint /bin/promtool prom/prometheus:latest test rules detectors.test.yml alerts.test.yml`.
 
 ## Расследования
 
@@ -57,7 +86,7 @@ Loki агрегируются за последние десять минут. �
 проверки разрешённых данных включите автоматические вызовы из monitoring.
 
 ```bash
-AUTO_INVESTIGATE=1 docker compose -f compose.yaml -f compose.access.yaml --profile ai up -d holmes receiver
+AUTO_INVESTIGATE=1 bash start-mvp.sh
 ```
 
 Внешний API МАИ расходует токены. В запрос включаются тип сигнала и счётчики.
