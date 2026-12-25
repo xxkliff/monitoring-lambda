@@ -20,7 +20,7 @@ class KeycloakClient:
         dict_response = response.json()
         return dict_response
 
-    def wait_for_authorization(self, device_data: dict) -> bool:
+    def wait_for_authorization(self, device_data: dict, *, pause=None) -> bool:
         device_code = device_data["device_code"]
         expires_in = device_data["expires_in"]
         interval = device_data.get("interval", 5)
@@ -34,7 +34,7 @@ class KeycloakClient:
         }
 
         while monotonic() < deadline:
-            sleep(interval)
+            (pause or sleep)(min(interval, max(0, deadline - monotonic())))
             if monotonic() >= deadline:
                 return False
 
