@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     # server. The Backend service DB (database_url above) stores only
     # operational data (agent_sessions, telegram_checkpoints). The agent's
     # own database (applicants, applications, ege_scores, ratings,
-    # knowledge_*) is reachable through the sql_query MCP tool, and the
+    # knowledge_*) is reachable through the read_admissions MCP tool, and the
     # synthetic ФИС ГИА database (EGE results source) through the ФИС MCP
     # tools. The names below are swapped into the database_url path.
     own_db_name: str = "mai_agent"

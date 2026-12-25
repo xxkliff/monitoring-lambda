@@ -6,6 +6,11 @@ from prometheus_client import Counter, Histogram
 
 from app.detectors.spam import SpamDetector
 
+TOOL_STOPS = Counter("mai_tool_stops_total", "Turns stopped by tool limits", ["reason", "outcome"])
+for reason in ("repeat", "total"):
+    for outcome in ("cancelled", "forced", "finished"):
+        TOOL_STOPS.labels(reason, outcome)
+
 TOOL_CALLS = Counter("mai_tool_calls_total", "Unique tool calls started during live turns")
 TOOL_ERRORS = Counter("mai_tool_errors_total", "Tool calls reported as failed by ACP")
 TOOL_LOOPS = Counter("mai_tool_loops_total", "Repeated calls crossing the consecutive threshold")
@@ -20,16 +25,22 @@ SPAM_EVENTS = Counter(
     "Session message bursts crossing the spam threshold",
     ["channel"],
 )
-_detectors = {"web": SpamDetector(), "telegram": SpamDetector()}
+RATE_LIMITED = Counter(
+    "mai_messages_rate_limited_total", "Messages rejected before Hermes", ["channel"]
+)
+_detectors = {channel: SpamDetector(capacity=20) for channel in ("web", "telegram")}
 for _channel in _detectors:
     SPAM_EVENTS.labels(channel=_channel)
+    RATE_LIMITED.labels(channel=_channel)
 
 
-def record_message(channel: str, session_id: str) -> bool:
-    if _detectors[channel].check(session_id):
+def record_message(channel: str, session_id: str) -> tuple[bool, int]:
+    crossed, retry_after = _detectors[channel].record(session_id)
+    if crossed:
         SPAM_EVENTS.labels(channel=channel).inc()
-        return True
-    return False
+    if retry_after:
+        RATE_LIMITED.labels(channel=channel).inc()
+    return crossed, retry_after
 
 
 TOKEN_EXCEEDED = Counter(

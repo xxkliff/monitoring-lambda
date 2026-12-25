@@ -186,6 +186,10 @@ export function App() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file || pending) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || /\.gif$/i.test(file.name)) {
+      setError("Можно прикрепить только JPEG, PNG или WebP.");
+      return;
+    }
     setError("");
     try {
       const data = await new Promise<string>((resolve, reject) => {
@@ -199,8 +203,13 @@ export function App() {
         reader.onerror = () => reject(new Error("Не удалось прочитать файл"));
         reader.readAsDataURL(file);
       });
+      const signature = atob(data.slice(0, 8));
+      if (signature === "GIF87a" || signature === "GIF89a") {
+        setError("GIF не поддерживается. Выберите JPEG, PNG или WebP.");
+        return;
+      }
       setAttachment({
-        payload: { data, mime_type: file.type || "image/png" },
+        payload: { data, mime_type: file.type },
         name: file.name,
         previewUrl: URL.createObjectURL(file)
       });

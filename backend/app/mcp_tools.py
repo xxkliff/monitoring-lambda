@@ -6,11 +6,7 @@ architecture:
   ``search_synthetic_ege_results`` (full name + date of birth),
   ``list_synthetic_ege_candidates`` and ``get_synthetic_ege_results``
   (browse the registry by candidate id);
-- the agent's own database (``mai_agent`` DB) — ``sql_query``: open SQL
-  access to applicants, applications, ege_scores, ratings, knowledge_*.
-
-Web access is NOT an MCP capability: the agent uses its native tools
-(terminal, curl, Python) for the internet.
+- admission data — fixed read-only queries through read_admissions.
 
 The Backend service database (agent_sessions, telegram_checkpoints) is NOT
 reachable from any tool below.
@@ -19,11 +15,12 @@ None of the tools is bound to a user profile: there are no user accounts in
 the system, and the trusted-context header is not sent to the MCP server.
 """
 
+from contextlib import contextmanager
 from datetime import date
 
 from fastapi.encoders import jsonable_encoder
 from fastmcp import FastMCP
-from sqlalchemy import func, select, text
+from sqlalchemy import column, func, select, table, text
 
 from app.db import FisSessionLocal, OwnSessionLocal
 from app.models import SyntheticEgeCandidate, SyntheticEgeResult
@@ -33,9 +30,23 @@ mcp = FastMCP("MAI-Agent tools")
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Synthetic ФИС ГИА registry (test EGE data source) — mai_fis_gia database
-# Read-only from the agent's side: data flows FROM ФИС into the agent's own
-# database, never the other way round.
-# ─────────────────────────────────────────────────────────────────────────────
+@contextmanager
+def _read_only(factory):
+    """One read-only transaction per MCP call. Never commit a tool session."""
+    with factory() as db:
+        dialect = db.get_bind().dialect.name
+        if dialect == "postgresql":
+            db.execute(text("SET TRANSACTION READ ONLY"))
+        elif dialect == "sqlite":
+            db.execute(text("PRAGMA query_only = ON"))
+        else:
+            raise RuntimeError("Unsupported MCP database")
+        try:
+            yield db
+        finally:
+            if dialect == "sqlite":
+                db.execute(text("PRAGMA query_only = OFF"))
+            db.rollback()
 
 
 def normalize_full_name(value: str) -> str:
@@ -113,7 +124,7 @@ def search_synthetic_ege_results(full_name: str, date_of_birth: date) -> dict[st
       the same full name and date of birth. Do not offer a choice between
       records automatically.
     """
-    with FisSessionLocal() as db:
+    with _read_only(FisSessionLocal) as db:
         return jsonable_encoder(search_synthetic_candidates(db, full_name, date_of_birth))
 
 
@@ -121,16 +132,14 @@ def search_synthetic_ege_results(full_name: str, date_of_birth: date) -> dict[st
 def list_synthetic_ege_candidates(limit: int = 100, offset: int = 0) -> dict[str, object]:
     """List people from the synthetic ФИС ГИА registry (ordered by candidate_id).
 
-    Use it to browse the registry when the person is unknown or to enumerate
-    candidates before transferring their data into the own database via
-    sql_query.
+    Use it to look up synthetic candidates by ID.
 
     Args:
         limit: maximum number of candidates per page (default 100, max 500).
         offset: zero-based offset of the first candidate of the page.
     """
     rows_limit = max(1, min(int(limit or 100), 500))
-    with FisSessionLocal() as db:
+    with _read_only(FisSessionLocal) as db:
         total_count = db.scalar(select(func.count(SyntheticEgeCandidate.candidate_id)))
         rows = db.scalars(
             select(SyntheticEgeCandidate)
@@ -168,7 +177,7 @@ def get_synthetic_ege_results(candidate_id: str) -> dict[str, object]:
     candidate_id = (candidate_id or "").strip()
     if not candidate_id:
         raise ValueError("candidate_id is required")
-    with FisSessionLocal() as db:
+    with _read_only(FisSessionLocal) as db:
         candidate = db.get(SyntheticEgeCandidate, candidate_id)
         if candidate is None:
             raise ValueError(f"Candidate {candidate_id} not found in the synthetic registry")
@@ -194,97 +203,41 @@ def get_synthetic_ege_results(candidate_id: str) -> dict[str, object]:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# SQL tool: the agent's own database (mai_agent) — second external data source
-# ─────────────────────────────────────────────────────────────────────────────
-#
-# Demo-version policy: access is intentionally OPEN. Any single PostgreSQL
-# statement is allowed — SELECT, INSERT, UPDATE, DELETE, DDL, etc. There is
-# no RBAC, no statement-type filtering and no table-level restrictions.
-# The 500-row cap below limits SELECT RESULT DISPLAY ONLY, never execution.
-#
-# The tool is bound to the agent's own database ONLY: the ФИС ГИА registry
-# (another database) is reachable exclusively through the ФИС MCP tools, and
-# the Backend service database is not reachable at all.
-
-_SQL_MAX_RESULT_ROWS = 500
-
-
-def _validate_sql(sql: str) -> str:
-    """Validate and normalise a SQL statement: a single non-empty statement.
-
-    Statement types are NOT restricted (open access by design); only
-    multi-statement strings and empty input are rejected.
-    """
-    statement = (sql or "").strip().rstrip(";").strip()
-    if not statement:
-        raise ValueError("Empty SQL statement")
-    if ";" in statement:
-        raise ValueError("Only a single SQL statement is allowed")
-    return statement
-
-
-def run_sql(db, statement: str, limit: int = 100) -> dict[str, object]:
-    """Execute a SQL statement and return a JSON-friendly result.
-
-    Statements returning rows (SELECT, ... RETURNING) come back as
-    columns + rows (display capped at 500 rows). Statements without a
-    result set (INSERT/UPDATE/DELETE/DDL) report the affected row count.
-    The transaction is committed — writes are intentional and persisted.
-    """
-    rows_limit = max(1, min(int(limit or 100), _SQL_MAX_RESULT_ROWS))
-    result = db.execute(text(statement))
-    if result.returns_rows:
-        columns = list(result.keys())
-        rows = [dict(row._mapping) for row in result.fetchmany(rows_limit)]
-        db.commit()
-        return {
-            "columns": columns,
-            "rows": jsonable_encoder(rows),
-            "row_count": len(rows),
-            "limit": rows_limit,
-        }
-    affected = result.rowcount
-    db.commit()
-    return {"executed": True, "affected_rows": affected if affected and affected >= 0 else 0}
+# Only these tables and columns can appear in generated SELECT statements.
+_FIELDS = {
+    "applicants": "id full_name date_of_birth contact",
+    "ege_scores": "id applicant_id candidate_id subject year score",
+    "applications": "id applicant_id program_code program_name form status",
+    "ratings": "id program_code form year applicant_id place total_score",
+    "knowledge_sources": "id title url",
+    "knowledge_chunks": "id source_id ordinal content",
+}
+_TABLES = {
+    name: table(name, *(column(field) for field in fields.split()))
+    for name, fields in _FIELDS.items()
+}
 
 
 @mcp.tool
-def sql_query(sql: str, limit: int = 100) -> dict[str, object]:
-    """Run a SQL statement against the agent's own database (mai_agent).
+def read_admissions(
+    dataset: str, filters: dict[str, str] | None = None, limit: int = 100, offset: int = 0
+) -> dict[str, object]:
+    """Read applicants, ege_scores, applications, ratings, knowledge_sources or knowledge_chunks.
 
-    Open access (demo version): any single statement is allowed —
-    SELECT, INSERT, UPDATE, DELETE, CREATE/ALTER/DROP and other
-    supported PostgreSQL commands. No query-type or table restrictions.
-
-    This is the agent's own campaign database:
-    - applicants — applicants (id, full_name, date_of_birth, contact);
-    - ege_scores — EGE scores (applicant_id, candidate_id — ФИС reference,
-      subject, year, score);
-    - applications — applications (applicant_id, program_code, program_name,
-      form: budget/paid, status);
-    - ratings — admission ratings (program_code, form, year, applicant_id,
-      place, total_score);
-    - knowledge_sources / knowledge_chunks — official admission materials
-      (title, url, content).
-
-    The synthetic ФИС ГИА registry lives in ANOTHER database and is not
-    visible here: read it only through the ФИС MCP tools
-    (search_synthetic_ege_results, list_synthetic_ege_candidates,
-    get_synthetic_ege_results) and transfer the data into this database
-    (applicants + ege_scores) when working with a person.
-
-    Result shapes:
-    - row-returning statements: JSON with columns, rows, row_count, limit
-      (rows are capped at 500 for display only — execution is unaffected);
-    - other statements (INSERT/UPDATE/DELETE/DDL): {"executed": true,
-      "affected_rows": N}.
-
-    Only a single statement per call (no ';'-separated chains).
-
-    Args:
-        sql: the SQL statement to execute.
-        limit: maximum number of rows to display for SELECT (default 100, max 500).
+    Use exact column/value filters, e.g. {"program_code": "01.03.02"}.
+    No SQL input. Results are ordered by id and limited to 500 rows.
     """
-    statement = _validate_sql(sql)
-    with OwnSessionLocal() as db:
-        return run_sql(db, statement, limit)
+    source = _TABLES.get(dataset)
+    if source is None:
+        raise ValueError("Unknown dataset")
+    statement = select(source)
+    for field, value in (filters or {}).items():
+        if field not in source.c:
+            raise ValueError("Unknown filter column")
+        statement = statement.where(source.c[field] == value)
+    size = max(1, min(limit, 500))
+    statement = statement.order_by(source.c.id).limit(size).offset(max(0, offset))
+    with _read_only(OwnSessionLocal) as db:
+        rows = [dict(row) for row in db.execute(statement).mappings()]
+        return {"columns": list(source.c.keys()), "rows": jsonable_encoder(rows),
+                "row_count": len(rows), "limit": size}

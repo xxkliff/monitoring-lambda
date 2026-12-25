@@ -4,7 +4,7 @@
   (operational data only: agent_sessions, telegram_checkpoints, alembic).
 - ``own_engine`` / ``OwnSessionLocal`` — the agent's own database
   (applicants, applications, ege_scores, ratings, knowledge_*); this is the
-  database the ``sql_query`` MCP tool exposes to the agent.
+  database the ``read_admissions`` MCP tool exposes to the agent.
 - ``fis_engine`` / ``FisSessionLocal`` — the synthetic ФИС ГИА database
   (EGE results source); exposed to the agent read-only through the ФИС MCP
   tools.
@@ -51,7 +51,7 @@ def _make_engine(url: str | URL):
 engine = _make_engine(database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
-# The agent's own database (sql_query MCP target).
+# The agent's own database (read_admissions MCP target).
 own_engine = _make_engine(_url_for_db_name(database_url, settings.own_db_name))
 OwnSessionLocal = sessionmaker(bind=own_engine, autoflush=False, autocommit=False)
 

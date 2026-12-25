@@ -65,6 +65,10 @@ services:
       # recreation so agent sessions and long-term memory persist.
       - moderation_data:/var/lib/mai-moderation
       - hermes_home:/root/.hermes
+      # Existing home volumes must not shadow the restricted profile.
+      - ./backend/hermes-profile/config.yaml:/root/.hermes/config.yaml:ro
+      - ./backend/hermes-profile/SOUL.md:/root/.hermes/SOUL.md:ro
+      - ./backend/hermes-profile/plugins/model-providers/custom:/root/.hermes/plugins/model-providers/custom:ro
     depends_on:
       postgres:
         condition: service_healthy

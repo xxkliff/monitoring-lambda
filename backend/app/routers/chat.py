@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.event_logging import log_message
+from app.hermes_client import ToolLimitReached
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
 from app.detectors.moderation_manager import moderation_manager
 from app.session_budgets import BudgetExceeded
@@ -25,7 +26,7 @@ from app.models import AgentSession
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
-_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
 class SessionCreate(BaseModel):
@@ -132,10 +133,18 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
             raise HTTPException(status_code=422, detail="Image data is not valid base64") from exc
         if len(raw_size) > get_settings().max_image_size_bytes:
             raise HTTPException(status_code=413, detail="Image is too large")
+        if raw_size.startswith((b"GIF87a", b"GIF89a")):
+            raise HTTPException(status_code=422, detail="GIF images are not supported")
         content_blocks = {"data": payload.image.data, "mime_type": payload.image.mime_type}
         prompt_text = with_image_instruction(payload.content)
 
     decision = await moderation_manager.check("web", str(session.id), payload.content)
+    if decision.action == "rate_limited":
+        raise HTTPException(
+            status_code=429,
+            detail=f"Слишком много сообщений. Повторите через {decision.retry_after} сек.",
+            headers={"Retry-After": str(decision.retry_after)},
+        )
     if decision.action == "terminate":
         raise HTTPException(status_code=403, detail="Чат закрыт за нарушения. Создайте новый чат.")
     try:
@@ -145,6 +154,8 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
             prompt_text,
             content_blocks=content_blocks,
         )
+    except ToolLimitReached as exc:
+        raise HTTPException(status_code=409, detail=decision.warning + str(exc)) from exc
     except BudgetExceeded as exc:
         raise HTTPException(status_code=429, detail=decision.warning + str(exc)) from exc
     except HermesUnavailableError as exc:

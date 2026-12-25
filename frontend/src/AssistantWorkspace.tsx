@@ -305,7 +305,7 @@ export function AssistantWorkspace({
                   <Icon name="paperclip" />
                   <span className="assistant-sr-only">Прикрепить изображение</span>
                   <input
-                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    accept="image/jpeg,image/png,image/webp"
                     className="assistant-sr-only"
                     disabled={pending}
                     onChange={onAttach}

@@ -1,9 +1,5 @@
 """Collect HTTP traffic signals for overload detection."""
 
-# TODO: Считай входящие запросы к чату и ответы с кодами HTTP 5xx.
-# TODO: Исключи проверки работоспособности и запросы метрик.
-# TODO: Используй метки с ограниченным набором значений. Частоту запросов вычисляй в Prometheus.
-# TODO: Считай всплеск трафика признаком возможной перегрузки. Сам по себе он не подтверждает DDoS.
 
 from prometheus_client import Counter, Gauge, Histogram
 from time import monotonic

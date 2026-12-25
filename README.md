@@ -11,9 +11,7 @@ JWT нет, единственная единица пользовательск
 
 ## Архитектура
 
-- **Hermes Agent** — единственный агент: диалог, планирование, штатный
-  инструментарий (терминал, файловая система, работа с файлами, выполнение
-  кода, память `MEMORY.md`, поиск по истории сессий).
+- **Hermes Agent** — диалог, планирование и чтение через MCP.
 - **Backend** — минимальный транспортный мост (FastAPI) между Web, Telegram
   и Hermes через ACP (stdio). Собственной агентной логики не несёт.
 - **Web** — простой чат с агентом (React + TypeScript), без регистрации:
@@ -28,10 +26,10 @@ JWT нет, единственная единица пользовательск
      результатов ЕГЭ; только чтение: `search_synthetic_ege_results`,
      `list_synthetic_ege_candidates`, `get_synthetic_ege_results`);
   2. собственная БД агента (`mai_agent`: applicants, ege_scores,
-     applications, ratings, knowledge_*) — `sql_query` (произвольные
-     SQL-команды: SELECT, INSERT, UPDATE, DELETE, DDL; 500 строк — лимит
-     вывода SELECT); агент сам переносит данные из ФИС в свою БД;
-  3. интернет — собственные инструменты Hermes (терминал, curl, Python).
+     applications, ratings, knowledge_*) — только чтение через read_admissions.
+     Произвольный SQL и перенос записей из ФИС отключены.
+     Профиль Hermes ограничен планированием и инструментами MCP.
+     Терминал, выполнение кода и прямой поиск через curl отключены.
 
 Хранилище Backend — PostgreSQL, три независимые БД: `mai_backend`
 (служебная: `agent_sessions`, `telegram_checkpoints`), `mai_agent` (своя

@@ -149,3 +149,12 @@ def test_image_instruction_is_prepended_for_prompts():
     text = with_image_instruction("опиши")
     assert text.startswith("К сообщению прикреплено изображение")
     assert text.endswith("опиши")
+
+
+def test_gif_rejected_even_with_allowed_mime(client, monkeypatch):
+    _mock_hermes(monkeypatch)
+    sid = client.post("/chat/sessions", json={}).json()["id"]
+    for mime, header in (("image/gif", b"GIF89a"), ("image/png", b"GIF87a"), ("image/jpeg", b"GIF89a")):
+        image = {"mime_type": mime, "data": base64.b64encode(header).decode()}
+        response = client.post(f"/chat/sessions/{sid}/messages", json={"content": "test", "image": image})
+        assert response.status_code == 422

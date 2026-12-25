@@ -103,3 +103,40 @@ def test_prompt_lifecycle(monkeypatch):
         assert callbacks.tool_loop.total_calls == 0
         assert callbacks._turn_session is None and not callbacks._tool_calls
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("count,fail", [(7, False), (30, False), (7, True)])
+def test_guard_cancels_only_current_turn(monkeypatch, count, fail):
+    async def run():
+        manager = hc.HermesClientManager()
+        callbacks = hc.HermesCallbacks()
+        done = asyncio.Event()
+
+        async def prompt(**kwargs):
+            for i in range(count):
+                await callbacks.session_update("sid", acp.start_tool_call(
+                    str(i), "lookup", raw_input={"id": i if count == 30 else 1}))
+                if i < count - 1:
+                    assert not callbacks.stop_requested.is_set()
+            await done.wait()
+            return SimpleNamespace(stop_reason="cancelled")
+
+        async def cancel(session_id):
+            assert session_id == "sid"
+            if fail:
+                raise OSError()
+            done.set()
+
+        conn = SimpleNamespace(prompt=prompt, cancel=AsyncMock(side_effect=cancel))
+        entry = hc.HermesProcess(None, conn, callbacks, "sid")
+        monkeypatch.setattr(manager, "_open", AsyncMock(return_value=entry))
+        monkeypatch.setattr(manager, "_close_unlocked", AsyncMock())
+        with pytest.raises(hc.ToolLimitReached):
+            await asyncio.wait_for(manager.prompt("app", "sid", "request"), 2)
+        conn.cancel.assert_awaited_once()
+        assert manager._close_unlocked.await_count == int(fail)
+        conn.prompt = AsyncMock(return_value=SimpleNamespace(stop_reason="end_turn"))
+        await manager.prompt("app", "sid", "next")
+        assert not callbacks.stop_requested.is_set()
+
+    asyncio.run(run())

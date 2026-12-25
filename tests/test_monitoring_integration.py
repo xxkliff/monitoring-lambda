@@ -46,10 +46,21 @@ def test_message_bursts_and_http_metrics():
                     assert ("Предупреждение" in telegram._send.await_args.args[-1]) == (n == 10)
                     assert [count(c) for c in channels] == [b + int(n >= 10) for b in baseline]
                 assert prompt.await_count == 22
+                for _ in range(9):
+                    await client.post(f"/chat/sessions/{sid}/messages", json={"content": "demo"})
+                    await telegram._answer_user_message("fake", "test", "demo", Operation())
+                assert prompt.await_count == 40
+                r = await client.post(f"/chat/sessions/{sid}/messages", json={"content": "demo"})
+                assert r.status_code == 429 and 1 <= int(r.headers["Retry-After"]) <= 60
+                op = Operation()
+                await telegram._answer_user_message("fake", "test", "demo", op)
+                assert op.error_code == "rate_limited"
+                assert prompt.await_count == 40
+                assert [count(c) for c in channels] == [b + 1 for b in baseline]
                 report = await client.get("/metrics")
                 assert report.status_code == 200
                 assert "mai_spam_events_total" in report.text and str(sid) not in report.text
-                assert REGISTRY.get_sample_value("mai_http_requests_total") == requests + 11
+                assert REGISTRY.get_sample_value("mai_http_requests_total") == requests + 21
                 assert REGISTRY.get_sample_value("mai_http_requests_in_progress") == 0
 
     asyncio.run(run())

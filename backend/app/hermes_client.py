@@ -53,6 +53,11 @@ class HermesUnavailableError(RuntimeError):
     """Raised when the configured Hermes ACP process cannot be used."""
 
 
+class ToolLimitReached(RuntimeError):
+    def __init__(self):
+        super().__init__("Обработка остановлена из-за повторов или избытка вызовов инструментов. Уточните запрос.")
+
+
 class HermesSessionLoadError(HermesUnavailableError):
     """The agent explicitly rejected loading a stored session."""
 
@@ -112,9 +117,13 @@ class HermesCallbacks(Client):
         self._tool_calls: dict[str, tuple[int, str, bool]] = {}
 
         self.tool_loop = ToolLoopDetector()
+        self.stop_requested = asyncio.Event()
+        self.stop_reason = None
         self._turn_session: str | None = None
 
     def begin_prompt(self, session_id: str | None = None) -> None:
+        self.stop_requested.clear()
+        self.stop_reason = None
         self._turn_session = session_id
         self.messages.clear()
         self._prompt_context = copy_context()
@@ -172,6 +181,10 @@ class HermesCallbacks(Client):
                 "agent.tool_limit.reached", "tool_loop", "medium",
                 total_calls=loop.total_calls, limit=loop.total_limit,
             )
+
+        if loop.stop_reason and not self.stop_requested.is_set():
+            self.stop_reason = loop.stop_reason
+            self.stop_requested.set()
 
     def _append_replay(self, role: str, delta: str) -> None:
         if self.replay and self.replay[-1]["role"] == role:
@@ -291,7 +304,11 @@ class HermesClientManager:
                 stderr=asyncio.subprocess.DEVNULL,
                 # ACP JSON lines can include long tool results and image data.
                 limit=50 * 1024 * 1024,
-                env=os.environ.copy(),
+                env={key: value for key, value in os.environ.items() if key in {
+                    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT",
+                    "HERMES_HOME", "HERMES_MODEL", "HERMES_BASE_URL", "HERMES_REASONING_EFFORT",
+                    "OPENAI_API_KEY", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "TIRITH_ENABLED",
+                }},
             )
         except OSError as exc:
             raise HermesUnavailableError("Unable to start Hermes ACP") from exc
@@ -406,6 +423,22 @@ class HermesClientManager:
             await self._close_unlocked(session_id)
             return (await self._open(session_id, None)).session_id
 
+    async def _guarded_prompt(self, entry, blocks):
+        # The prompt owns the session lock. Never acquire it again in a callback.
+        task = asyncio.create_task(entry.connection.prompt(session_id=entry.session_id, prompt=blocks))
+        signal = asyncio.create_task(entry.callbacks.stop_requested.wait())
+        try:
+            await asyncio.wait((task, signal), return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                async with asyncio.timeout(5):
+                    await entry.connection.cancel(session_id=entry.session_id)
+                    await asyncio.shield(task)
+            return await task
+        finally:
+            signal.cancel()
+            task.cancel()
+            await asyncio.gather(signal, task, return_exceptions=True)
+
     async def prompt(
         self,
         session_id: str,
@@ -437,13 +470,17 @@ class HermesClientManager:
                 entry.callbacks.begin_prompt(entry.session_id)
                 try:
                     async with asyncio.timeout(get_settings().acp_prompt_timeout_seconds):
-                        response = await entry.connection.prompt(session_id=entry.session_id, prompt=prompt_blocks)
+                        response = await self._guarded_prompt(entry, prompt_blocks)
                         await entry.callbacks.incoming.join()
                 except asyncio.CancelledError:
                     await self._close_unlocked(session_id)
                     raise
                 except Exception as exc:
                     await self._close_unlocked(session_id)
+                    if entry.callbacks.stop_reason:
+                        metrics.TOOL_STOPS.labels(entry.callbacks.stop_reason, "forced").inc()
+                        operation.error_code = "tool_limit_forced"
+                        raise ToolLimitReached() from exc
                     if isinstance(exc, TimeoutError):
                         raise HermesUnavailableError("Hermes ACP prompt timed out") from exc
                     operation.error_code = "prompt_failed"
@@ -462,6 +499,11 @@ class HermesClientManager:
                         self.budgets.charge(*ticket, incoming, outgoing)
                 if response.stop_reason in _STOP_REASONS:
                     operation.stop_reason = response.stop_reason
+                if entry.callbacks.stop_reason:
+                    outcome = "cancelled" if response.stop_reason == "cancelled" else "finished"
+                    metrics.TOOL_STOPS.labels(entry.callbacks.stop_reason, outcome).inc()
+                    operation.error_code = "tool_limit_" + outcome
+                    raise ToolLimitReached()
                 if response.stop_reason == "cancelled":
                     operation.error_code = "cancelled"
                     raise HermesUnavailableError("Hermes ACP prompt was cancelled")

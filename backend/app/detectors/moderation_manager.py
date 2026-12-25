@@ -16,6 +16,7 @@ from app.models import AgentSession
 class Decision:
     action: str
     score: int
+    retry_after: int = 0
 
     @property
     def warning(self) -> str:
@@ -57,8 +58,10 @@ class ModerationManager:
             profanity = epoch is not None
             if epoch is None:
                 key = f"{sid}:{session.moderation_epoch}"
-                if metrics.record_message(channel, key):
-                    spam = True
+                spam, retry_after = metrics.record_message(channel, key)
+                if retry_after:
+                    return Decision("rate_limited", counter.score, retry_after)
+                if spam:
                     counter.add_points(self.SPAM_POINTS)
                 if not counter.terminated:
                     # Для локального совпадения начисляем сразу. Для модели — в callback.
