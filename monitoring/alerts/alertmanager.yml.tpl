@@ -9,3 +9,7 @@ receivers:
     webhook_configs:
       - url: http://receiver:8081/events
         send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/receiver_token

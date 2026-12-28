@@ -51,7 +51,7 @@ services:
     image: prom/prometheus:latest
     networks:
       - default
-      - monitoring
+      - scrape
     restart: unless-stopped
     ports:
       - "127.0.0.1:9090:9090"
@@ -87,6 +87,9 @@ volumes:
 
 networks:
   default: {}
+  scrape:
+    external: true
+    name: mai-scrape
   monitoring:
     external: true
     name: monitoring

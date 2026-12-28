@@ -1,19 +1,55 @@
 services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      EVENTS: 1
+      INFO: 1
+      PING: 1
+      POST: 0
+      AUTH: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      EXEC: 0
+      GRPC: 0
+      IMAGES: 0
+      NETWORKS: 0
+      NODES: 0
+      PLUGINS: 0
+      SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+      VOLUMES: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker_proxy
+
   alloy:
     image: grafana/alloy:v1.22.0
     command: ["run", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
     environment:
+      DOCKER_HOST: ${DOCKER_HOST:-http://docker-socket-proxy:2375}
       LOG_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
       LOG_ENV: ${APP_ENV:-development}
       LOKI_PUSH_URL: ${LOKI_PUSH_URL:-http://loki:3100/loki/api/v1/push}
     volumes:
       - ./observability/config.alloy:/etc/alloy/config.alloy:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - alloy_data:/var/lib/alloy/data
+    depends_on:
+      - docker-socket-proxy
+    networks:
+      - docker_proxy
+      - monitoring
 
   loki:
     networks:
-      - default
       - monitoring
     image: grafana/loki:3.7.11
     command: ["-config.file=/etc/loki/local-config.yaml", "-reporting.enabled=false"]
@@ -25,3 +61,10 @@ services:
 volumes:
   alloy_data:
   loki_data:
+
+networks:
+  docker_proxy:
+    internal: true
+  monitoring:
+    external: true
+    name: monitoring

@@ -74,7 +74,7 @@ services:
         condition: service_healthy
     networks:
       default: {}
-      monitoring:
+      scrape:
         aliases:
           - mai-agent-backend
 
@@ -94,6 +94,6 @@ volumes:
 
 networks:
   default: {}
-  monitoring:
+  scrape:
     external: true
-    name: monitoring
+    name: mai-scrape

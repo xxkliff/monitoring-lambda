@@ -10,7 +10,7 @@ def prepare(*, bootstrap=False):
     os.umask(0o077)
     STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
     STORE.chmod(0o700)
-    for key in ("metrics_token", "grafana_bootstrap"):
+    for key in ("metrics_token", "grafana_bootstrap", "receiver_token"):
         path = STORE / key
         if not path.exists():
             with path.open("x") as stream:

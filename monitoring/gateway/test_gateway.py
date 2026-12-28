@@ -31,10 +31,34 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(client.get("/me", headers=headers(role)).json(), {"role": role})
 
     def test_repeat_and_resolve(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(receiver, "DB", str(Path(tmp)/"test.db")),              patch.object(receiver.threading, "Thread"):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(receiver, "DB", str(Path(tmp)/"test.db")), \
+             patch.object(receiver.threading, "Thread"):
             receiver.start()
             item = dict(labels={"alertname":"MaiToolLoop"}, status="firing", fingerprint="a", startsAt="t")
             for state in ("firing", "firing", "resolved", "firing"):
-                receiver.receive({"alerts":[dict(item, status=state)]})
+                receiver.ingest({"alerts":[dict(item, status=state)]})
             with receiver.closing(receiver.connect()) as db:
                 self.assertEqual(db.execute("SELECT status FROM incidents").fetchall(), [("resolved",)])
+
+    def test_receiver_auth_and_size_limit(self):
+        token = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp, patch.object(receiver, "DB", str(Path(tmp)/"test.db")), \
+             patch.object(receiver.threading, "Thread"), \
+             patch.dict("os.environ", {"RECEIVER_TOKEN": token}, clear=False):
+            with TestClient(receiver.app) as client:
+                body = {"alerts": [dict(labels={"alertname": "MaiToolLoop"}, status="firing",
+                                        fingerprint="fp1", startsAt="2026-12-28T00:00:00Z")]}
+                self.assertEqual(client.post("/events", json=body).status_code, 401)
+                self.assertEqual(
+                    client.post("/events", json=body, headers={"Authorization": "Bearer wrong"}).status_code,
+                    401,
+                )
+                ok = client.post("/events", json=body, headers={"Authorization": "Bearer " + token})
+                self.assertEqual(ok.status_code, 200)
+                huge = b'{"alerts":"' + b"x" * (receiver.MAX_BODY_BYTES + 16) + b'"}'
+                too_big = client.post(
+                    "/events",
+                    content=huge,
+                    headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                )
+                self.assertEqual(too_big.status_code, 413)

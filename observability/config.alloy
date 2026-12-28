@@ -1,5 +1,5 @@
 discovery.docker "backend" {
-  host = "unix:///var/run/docker.sock"
+  host = sys.env("DOCKER_HOST")
 
   filter {
     name   = "label"
@@ -18,7 +18,7 @@ discovery.relabel "backend" {
 }
 
 loki.source.docker "backend" {
-  host       = "unix:///var/run/docker.sock"
+  host       = sys.env("DOCKER_HOST")
   targets    = discovery.relabel.backend.output
   forward_to = [loki.process.backend.receiver]
 }
@@ -72,7 +72,7 @@ loki.write "monitoring" {
 }
 
 discovery.docker "access" {
-  host = "unix:///var/run/docker.sock"
+  host = sys.env("DOCKER_HOST")
   filter {
     name   = "label"
     values = ["com.docker.compose.service=access-api"]
@@ -89,7 +89,7 @@ discovery.relabel "access" {
 }
 
 loki.source.docker "access" {
-  host = "unix:///var/run/docker.sock"
+  host = sys.env("DOCKER_HOST")
   targets = discovery.relabel.access.output
   forward_to = [loki.process.access.receiver]
 }

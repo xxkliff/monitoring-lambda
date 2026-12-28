@@ -1,21 +1,46 @@
 """Internal Alertmanager inbox. No browser endpoint or public port."""
 import json
 import os
+import secrets
 import sqlite3
 import threading
 import time
 from contextlib import closing
+from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request as UrlRequest, urlopen
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 
-app = FastAPI()
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 DB = os.getenv("INCIDENT_DB", "/data/events.db")
+MAX_BODY_BYTES = 262_144
 NAMES = {"MaiLLMHighLatency", "MaiLLMErrorRate", "MaiLLMUnavailable", "MaiHTTPHighLatency", "MaiHTTPOverload",
          "MaiAgentDown", "MaiTrafficSpike", "MaiHighErrorRate", "MaiToolLoop", "MaiChatRateLimited",
          "MaiTokenBudgetExceeded", "MaiSessionTerminated"}
 AI = os.getenv("AUTO_INVESTIGATE") == "1"
+
+
+def receiver_token() -> str:
+    path = os.getenv("RECEIVER_TOKEN_FILE")
+    if path:
+        try:
+            token = Path(path).read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            return ""
+    else:
+        token = os.getenv("RECEIVER_TOKEN", "").strip()
+    return token if token.isascii() and len(token) >= 32 and not any(c.isspace() for c in token) else ""
+
+
+def _require_auth(request: Request) -> None:
+    configured = bool(os.getenv("RECEIVER_TOKEN_FILE") or os.getenv("RECEIVER_TOKEN"))
+    if not configured:
+        return
+    token = receiver_token()
+    header = request.headers.get("authorization", "")
+    if not token or not secrets.compare_digest(header, "Bearer " + token):
+        raise HTTPException(401, "Unauthorized alert webhook")
 
 
 def connect():
@@ -32,22 +57,43 @@ def start():
     threading.Thread(target=worker, daemon=True).start()
 
 
-@app.post("/events")
-def receive(payload: dict):
+def ingest(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "Invalid alert payload")
+    alerts = payload.get("alerts", [])
+    if not isinstance(alerts, list):
+        raise HTTPException(422, "Invalid alerts list")
     with closing(connect()) as db, db:
-        for item in payload.get("alerts", []):
-            name = item.get("labels", {}).get("alertname")
+        for item in alerts:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("labels", {}).get("alertname") if isinstance(item.get("labels"), dict) else None
             status = item.get("status")
             if name not in NAMES or status not in ("firing", "resolved"):
                 continue
             if not item.get("fingerprint") or not item.get("startsAt"):
                 raise HTTPException(422, "Missing alert identity")
-            key = item["fingerprint"] + ":" + item["startsAt"]
+            key = str(item["fingerprint"]) + ":" + str(item["startsAt"])
             db.execute("""INSERT INTO incidents(id,created,name,status,state) VALUES (?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET status=excluded.status
                 WHERE incidents.status != 'resolved'""",
-                (key, int(time.time()), name, status, "pending" if status=="firing" else "skipped"))
+                (key, int(time.time()), name, status, "pending" if status == "firing" else "skipped"))
     return {"accepted": True}
+
+
+@app.post("/events")
+async def receive(request: Request):
+    _require_auth(request)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_BODY_BYTES:
+            raise HTTPException(413, "Alert payload too large")
+        raw.extend(chunk)
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid JSON") from exc
+    return ingest(payload)
 
 
 def evidence():
@@ -71,7 +117,7 @@ def investigate(name, counts):
               "за 10 минут (null означает недоступность): " + json.dumps(counts) +
               ". Укажи наблюдения, гипотезы, уверенность и безопасную проверку. "
               "Не выводи идентификаторы, персональные данные или секреты. Не выполняй изменений.")
-    req = Request("http://holmes:5050/api/chat", json.dumps({"ask":prompt, "stream":False}).encode(),
+    req = UrlRequest("http://holmes:5050/api/chat", json.dumps({"ask":prompt, "stream":False}).encode(),
                   {"Content-Type":"application/json"})
     with urlopen(req, timeout=180) as response:
         return json.load(response)["analysis"][:6000]
