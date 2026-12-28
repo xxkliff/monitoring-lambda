@@ -129,7 +129,10 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
     if not session.hermes_session_id:
         raise HTTPException(status_code=409, detail="Hermes session is not initialized")
 
-    decision = await moderation_manager.check("web", str(session.id), payload.content)
+    # Return the connection before Redis, moderation and the LLM queue.
+    hermes_id = session.hermes_session_id
+    db.rollback()
+    decision = await moderation_manager.check("web", str(session_id), payload.content)
     if decision.action == "rate_limited":
         raise HTTPException(
             status_code=429,
@@ -141,8 +144,8 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
     try:
         async with llm_limiter:
             response, used_hermes_session_id = await hermes_manager.prompt(
-                str(session.id),
-                session.hermes_session_id,
+                str(session_id),
+                hermes_id,
                 payload.content,
             )
     except ServiceBusyError as exc:
@@ -157,11 +160,12 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
         raise HTTPException(status_code=429, detail=decision.warning + str(exc)) from exc
     except HermesUnavailableError as exc:
         raise HTTPException(status_code=503, detail=decision.warning + "Hermes unavailable") from exc
-    if used_hermes_session_id and used_hermes_session_id != session.hermes_session_id:
-        # Stale session after a restart: the manager fell back to a fresh
-        # Hermes session — persist it for the next message.
-        session.hermes_session_id = used_hermes_session_id
-    db.commit()
+    if used_hermes_session_id and used_hermes_session_id != hermes_id:
+        # A concurrent request may already have renewed or deleted this session.
+        db.query(AgentSession).filter_by(
+            id=session_id, source="web", hermes_session_id=hermes_id
+        ).update({"hermes_session_id": used_hermes_session_id}, synchronize_session=False)
+        db.commit()
     if not response:
         raise HTTPException(status_code=502, detail=decision.warning + "Hermes returned an empty response")
     return {"role": "assistant", "content": decision.warning + response}

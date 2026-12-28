@@ -131,3 +131,25 @@ def test_two_sessions_are_isolated(client, monkeypatch):
     assert [item[1] for item in seen["prompts"]] == ["a", "b"]
     # Each prompt went to its own session id — contexts cannot mix.
     assert len({item[0] for item in seen["prompts"]}) == 2
+
+
+def test_chat_releases_connection_before_model_and_persists_new_binding(client, monkeypatch):
+    from app.routers import chat
+
+    _mock_hermes(monkeypatch)
+    path = "/chat/sessions/" + client.post("/chat/sessions", json={}).json()["id"]
+    original = chat._session_or_404
+    sessions = []
+
+    def lookup(db, sid):
+        sessions.append(db)
+        return original(db, sid)
+
+    async def prompt(sid, hid, text):
+        assert not sessions[-1].in_transaction()
+        return "ok", "replacement"
+
+    monkeypatch.setattr(chat, "_session_or_404", lookup)
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    assert client.post(path + "/messages", json={"content": "test"}).status_code == 200
+    assert client.get(path).json()["hermes_session_id"] == "replacement"
