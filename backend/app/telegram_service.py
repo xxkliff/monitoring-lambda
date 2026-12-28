@@ -1,16 +1,14 @@
 """Telegram channel: a thin relay from bot chats to Hermes sessions.
 
 No user accounts exist: a Telegram chat id is only a mapping key to the
-chat's agent session (``agent_sessions.external_id``). Text and photos go
+chat's agent session (``agent_sessions.external_id``). Only text goes
 to Hermes; the answer is sent back to the chat. Polling lives only here —
 the Hermes gateway's Telegram polling is not used.
 """
 
 import asyncio
-import base64
 import logging
 import ssl
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -28,17 +26,9 @@ from app.hermes_client import ToolLimitReached
 from app.hermes_client import (
     HermesUnavailableError,
     hermes_manager,
-    with_image_instruction,
 )
 from app.models import AgentSession
 from app.telegram_checkpoint import read_checkpoint, save_checkpoint
-
-IMAGE_MIME_BY_SUFFIX = {
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-}
 
 
 def _telegram_ssl_context() -> ssl.SSLContext:
@@ -203,21 +193,17 @@ class TelegramService:
         message = update.get("message") or {}
         chat = message.get("chat") or {}
         chat_id = str(chat.get("id", ""))
-        text = str(message.get("text", "")).strip()
-        photos = message.get("photo") or []
-        if photos:
-            caption = str(message.get("caption", "")).strip()
-            with log_message("telegram", has_image=True) as operation:
-                await self._handle_photo(token, chat_id, photos, caption, operation)
+        media = ("photo", "document", "animation", "video", "video_note", "voice",
+                 "audio", "sticker", "paid_media", "story", "contact", "location",
+                 "venue", "poll", "dice", "game", "live_photo")
+        if any(field in message for field in media):
+            if chat_id:
+                await self._send(token, chat_id, "Вложения не поддерживаются. Напишите вопрос текстом.")
             return
-        if message.get("animation") and chat_id:
-            await self._send(token, chat_id, "GIF не поддерживается. Пришлите фото.")
+        text = message.get("text")
+        if not isinstance(text, str):
             return
-        if message.get("document") and chat_id:
-            await self._send(
-                token, chat_id, "Пока поддерживаются только текст и изображения."
-            )
-            return
+        text = text.strip()
         if not chat_id or not text:
             return
 
@@ -229,7 +215,7 @@ class TelegramService:
                 token,
                 chat_id,
                 "Команды:\n/start — начать работу\n/new — начать новый чат (с чистым контекстом)\n/help — эта справка\n\n"
-                "Напишите вопрос текстом или отправьте фото — его проанализирует агент.",
+                "Напишите вопрос текстом. Вложения не поддерживаются.",
             )
             return
         if text.startswith("/new"):
@@ -281,59 +267,12 @@ class TelegramService:
         await trackers["telegram"].update("remove", sid)
         await self._send(token, chat_id, "Новый чат начат. Напишите вопрос.")
 
-    async def _download_file(self, token: str, file_id: str) -> tuple[str, bytes] | None:
-        if not file_id:
-            return None
-        file_info = await self._post(token, "getFile", {"file_id": file_id})
-        path = str(file_info.get("result", {}).get("file_path", "")).strip()
-        if not path:
-            return None
-        async with httpx.AsyncClient(timeout=60, verify=_telegram_ssl_context()) as client:
-            response = await client.get(f"https://api.telegram.org/file/bot{token}/{path}")
-            response.raise_for_status()
-            return path, response.content
-
-    async def _handle_photo(
-        self, token: str, chat_id: str, photos: list[dict[str, Any]], caption: str,
-        operation: Operation,
-    ) -> None:
-        if not chat_id or not photos:
-            operation.error_code = "invalid_photo_update"
-            return
-        largest = max(photos, key=lambda item: int(item.get("file_size", 0)))
-        if int(largest.get("file_size") or 0) > get_settings().max_image_size_bytes:
-            operation.error_code = "image_too_large"
-            await self._send(token, chat_id, "Изображение слишком большое.")
-            return
-        downloaded = await self._download_file(token, str(largest.get("file_id", "")))
-        if downloaded is None:
-            operation.error_code = "image_unavailable"
-            await self._send(token, chat_id, "Не удалось получить изображение.")
-            return
-        file_path, content = downloaded
-        filename = Path(file_path).name[:255]
-        mime = IMAGE_MIME_BY_SUFFIX.get(Path(filename).suffix.lower(), "image/jpeg")
-        if filename.lower().endswith(".gif") or content.startswith((b"GIF87a", b"GIF89a")):
-            operation.error_code = "unsupported_image_type"
-            await self._send(token, chat_id, "GIF не поддерживается. Пришлите фото.")
-            return
-        content_blocks = {
-            "data": base64.b64encode(content).decode("ascii"),
-            "mime_type": mime,
-        }
-        await self._answer_user_message(
-            token, chat_id, caption or "Проанализируй прикрепленное изображение.",
-            operation,
-            content_blocks=content_blocks,
-        )
-
     async def _answer_user_message(
         self,
         token: str,
         chat_id: str,
         text: str,
         operation: Operation,
-        content_blocks: dict[str, str] | None = None,
     ) -> None:
         session_ids = await self._ensure_session(chat_id)
         if session_ids is None:
@@ -350,13 +289,11 @@ class TelegramService:
             operation.error_code = "session_terminated"
             await self._send(token, chat_id, "Чат закрыт за нарушения. Начните новый командой /new.")
             return
-        prompt_text = with_image_instruction(text) if content_blocks is not None else text
         try:
             response, used_hermes_session_id = await hermes_manager.prompt(
                 app_session_id,
                 hermes_session_id,
-                prompt_text,
-                content_blocks=content_blocks,
+                text,
             )
         except ToolLimitReached as exc:
             operation.error_code = "tool_limit"

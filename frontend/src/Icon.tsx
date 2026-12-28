@@ -10,7 +10,6 @@ const glyphs = {
   "arrow-right": 0xe049,
   "plus": 0xe13d,
   "arrow-up": 0xe04a,
-  "paperclip": 0xe12d,
   "check": 0xe06c,
   "clock": 0xe087,
   "book": 0xe05f,

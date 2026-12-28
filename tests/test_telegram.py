@@ -1,32 +1,29 @@
-"""Telegram channel tests: chat id -> session mapping, text and photo relay.
+"""Telegram channel tests: session mapping and text-only relay.
 
 Mocked: the Telegram Bot API network and the Hermes ACP layer
 (``hermes_manager``). The DB is the real test database.
 """
-import base64
 from types import SimpleNamespace
 
 import pytest
-from app.hermes_client import hermes_manager, IMAGE_INLINE_INSTRUCTION
+from app.hermes_client import hermes_manager
 from app import telegram_service as tg_module
 from app.models import AgentSession
 from app.db import SessionLocal
 
 
 class FakeBotAPI:
-    """Records Bot API calls and serves file downloads from a byte buffer."""
+    """Record Bot API calls."""
 
-    def __init__(self, file_content: bytes = b"", file_path: str = "photos/test.png") -> None:
+    def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
         self.sent: list[str] = []
-        self.file_content = file_content
-        self.file_path = file_path
 
     async def post(self, token: str, method: str, payload: dict) -> dict:
         self.calls.append((method, payload))
         if method == "sendMessage":
             self.sent.append(payload["text"])
-        return {"ok": True, "result": {"file_path": self.file_path}}
+        return {"ok": True}
 
 
 def _install_fake_bot(monkeypatch, fake: FakeBotAPI):
@@ -34,28 +31,6 @@ def _install_fake_bot(monkeypatch, fake: FakeBotAPI):
         return await fake.post(token, method, payload)
 
     monkeypatch.setattr(tg_module.telegram_service, "_post", fake_post)
-
-    class FakeResponse:
-        def __init__(self, content: bytes):
-            self.content = content
-
-        def raise_for_status(self) -> None:
-            return None
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def get(self, url):
-            return FakeResponse(fake.file_content)
-
-    monkeypatch.setattr(tg_module.httpx, "AsyncClient", FakeClient)
 
 
 def _mock_hermes(monkeypatch, hermes_session_id="hermes-tg-1"):
@@ -69,8 +44,8 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-tg-1"):
         state["resets"].append(session_id)
         return f"{hermes_session_id}-reset{len(state['resets'])}"
 
-    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
-        state["prompts"].append((session_id, hermes_session_id, text, content_blocks))
+    async def fake_prompt(session_id, hermes_session_id, text):
+        state["prompts"].append((session_id, hermes_session_id, text))
         return "отвечу", hermes_session_id
 
     monkeypatch.setattr(hermes_manager, "start_session", fake_start)
@@ -79,12 +54,10 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-tg-1"):
     return state
 
 
-def _update(update_id: int, chat_id: int, text: str | None = None, photos: bool = False):
+def _update(update_id: int, chat_id: int, text: str | None = None):
     message: dict = {"chat": {"id": chat_id}, "message_id": update_id}
     if text is not None:
         message["text"] = text
-    if photos:
-        message["photo"] = [{"file_id": "fid-1", "file_size": 10}]
     return {"update_id": update_id, "message": message}
 
 
@@ -131,33 +104,11 @@ def test_text_message_auto_creates_session_and_replies(client, monkeypatch):
     assert len(sessions) == 1
     session = sessions[0]
     assert state["started"] == [str(session.id)]
-    (app_session_id, hermes_session_id, text, content_blocks) = state["prompts"][0]
+    (app_session_id, hermes_session_id, text) = state["prompts"][0]
     assert app_session_id == str(session.id)
     assert hermes_session_id == session.hermes_session_id
     assert text == "Привет, МАИ"
-    assert content_blocks is None
     assert fake.sent == ["отвечу"]
-
-
-def test_photo_goes_to_hermes_with_image_blocks(client, monkeypatch):
-    state = _mock_hermes(monkeypatch)
-    fake = FakeBotAPI(file_content=b"\x89PNG\r\n\x1a\nfake-png")
-    _install_fake_bot(monkeypatch, fake)
-    import asyncio
-
-    asyncio.run(
-        tg_module.telegram_service._handle_update(
-            "token", _update(1, 42, None, photos=True)
-        )
-    )
-
-    sessions = _telegram_sessions(42)
-    assert len(sessions) == 1
-    (app_session_id, hermes_session_id, text, content_blocks) = state["prompts"][0]
-    assert text.startswith(IMAGE_INLINE_INSTRUCTION)
-    assert content_blocks is not None
-    assert content_blocks["mime_type"] == "image/png"
-    assert base64.b64decode(content_blocks["data"]) == b"\x89PNG\r\n\x1a\nfake-png"
 
 
 def test_two_chats_get_separate_sessions(client, monkeypatch):
@@ -344,14 +295,21 @@ def test_new_command_end_to_end_with_real_manager(client, monkeypatch):
     assert first_hermes_id == f"hermes-real-{connections[0].number}"
 
 
-def test_telegram_rejects_gif_before_hermes(client, monkeypatch):
+@pytest.mark.parametrize("field", [
+    "photo", "document", "animation", "sticker", "audio", "voice", "video",
+    "video_note", "paid_media", "story", "contact", "location", "live_photo",
+])
+def test_reject_media_before_download_or_session(client, monkeypatch, field):
     import asyncio
 
     state = _mock_hermes(monkeypatch)
-    fake = FakeBotAPI(file_content=b"GIF89a", file_path="photos/test.png")
+    fake = FakeBotAPI()
     _install_fake_bot(monkeypatch, fake)
-    animation = {"message": {"chat": {"id": 42}, "animation": {"file_id": "demo"}}}
-    for update in (animation, _update(1, 42, None, photos=True)):
-        asyncio.run(tg_module.telegram_service._handle_update("token", update))
-    assert len(fake.sent) == 2 and all("GIF" in message for message in fake.sent)
-    assert not state["prompts"]
+    item = {"file_id": "demo"}
+    message = {"chat": {"id": 42}, field: [item] if field == "photo" else item,
+               "caption": "/start"}
+    asyncio.run(tg_module.telegram_service._handle_update("token", {"message": message}))
+    assert [method for method, _ in fake.calls] == ["sendMessage"]
+    assert "Вложения не поддерживаются" in fake.sent[0]
+    assert not state["started"] and not state["prompts"]
+    assert not _telegram_sessions(42)

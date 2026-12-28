@@ -259,7 +259,6 @@ def test_web_message_logs_correlated_metadata_only(client, monkeypatch, events):
             path,
             json={
                 "content": "private-prompt",
-                "image": {"data": "c2VjcmV0", "mime_type": "image/png"},
             },
         )
         assert response.status_code == 200
@@ -283,7 +282,7 @@ def test_web_message_logs_correlated_metadata_only(client, monkeypatch, events):
         ]
         assert all(record["channel"] == "web" for record in related)
         assert all(record["schema_version"] == 1 for record in related)
-        assert related[0]["has_image"] is True
+        assert related[0]["has_image"] is False
         assert related[3]["tool_status"] == "completed"
         assert related[4]["duration_ms"] >= 0
         assert related[-1]["outcome"] == "ok"
@@ -318,13 +317,9 @@ def test_telegram_photos_omit_caption_chat_id_and_attachment(
 ):
     install_hermes(monkeypatch)
 
-    async def download(token, file_id):
-        return "private-path.jpg", b"private-image"
-
     async def send(token, chat_id, text):
-        assert text == "private-answer"
+        assert "Вложения не поддерживаются" in text
 
-    monkeypatch.setattr(telegram_service, "_download_file", download)
     monkeypatch.setattr(telegram_service, "_send", send)
     asyncio.run(
         telegram_service._handle_update(
@@ -341,10 +336,7 @@ def test_telegram_photos_omit_caption_chat_id_and_attachment(
     )
 
     records = events()
-    assert len({record["request_id"] for record in records}) == 1
-    assert all(record["channel"] == "telegram" for record in records)
-    assert records[0]["has_image"] is True
-    assert records[-1]["conversation_id"] == records[2]["conversation_id"]
+    assert not records
     assert "private-" not in json.dumps(records)
     assert "private-" not in caplog.text
     assert "9876543210" not in json.dumps(records)

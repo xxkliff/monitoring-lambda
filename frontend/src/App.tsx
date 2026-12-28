@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { ChangeEvent, FormEvent } from "react";
+import type { FormEvent } from "react";
 
 import {
   createChatSession,
@@ -8,12 +8,11 @@ import {
   requestErrorMessage,
   sendChatMessage
 } from "./api";
-import type { ChatMessage, ImagePayload, WebSession } from "./api";
+import type { ChatMessage, WebSession } from "./api";
 import { AssistantWorkspace } from "./AssistantWorkspace";
 import { ChatShell } from "./Portal";
 import "./styles.css";
 
-type Attachment = { payload: ImagePayload; name: string; previewUrl: string };
 
 const sessionsKey = "mai-agent.web-sessions";
 const activeKey = "mai-agent.active-session";
@@ -66,7 +65,6 @@ export function App() {
   const [pending, setPending] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [error, setError] = useState("");
-  const [attachment, setAttachment] = useState<Attachment | null>(null);
 
   const persistSessions = useCallback((next: WebSession[], nextActive: string | null) => {
     setSessions(next);
@@ -109,11 +107,6 @@ export function App() {
     return () => { ignore = true; };
   }, [activeId, loadHistory, persistSessions]);
 
-  useEffect(() => {
-    if (!attachment) return;
-    return () => URL.revokeObjectURL(attachment.previewUrl);
-  }, [attachment]);
-
   const startSession = async () => {
     if (pending) return;
     setError("");
@@ -123,7 +116,6 @@ export function App() {
       persistSessions([session, ...sessions], session.id);
       setMessages([]);
       setInput("");
-      setAttachment(null);
     } catch (requestError) {
       setError(requestErrorMessage(requestError, "Не удалось начать новый диалог"));
     } finally {
@@ -137,7 +129,6 @@ export function App() {
     storeSessions(sessions, id);
     setMessages([]);
     setInput("");
-    setAttachment(null);
     await loadHistory(id);
   };
 
@@ -156,18 +147,17 @@ export function App() {
 
   const sendMessage = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (pending || (!input.trim() && !attachment)) return;
-    const content = input.trim() || "Проанализируй прикреплённое изображение.";
+    if (pending || !input.trim()) return;
+    const content = input.trim();
     setError("");
     setPending(true);
     const previous = messages;
     try {
       if (!activeId) throw new Error("Диалог ещё не готов");
       setMessages([...previous, { role: "user", content }]);
-      const reply = await sendChatMessage(activeId, content, attachment?.payload);
+      const reply = await sendChatMessage(activeId, content);
       setMessages((current) => [...current, reply]);
       setInput("");
-      setAttachment(null);
       persistSessions(
         sessions.map((session) =>
           session.id === activeId ? { ...session, updated_at: new Date().toISOString() } : session
@@ -182,42 +172,6 @@ export function App() {
     }
   };
 
-  const attachImage = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || pending) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || /\.gif$/i.test(file.name)) {
-      setError("Можно прикрепить только JPEG, PNG или WebP.");
-      return;
-    }
-    setError("");
-    try {
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result ?? "");
-          const base64 = result.slice(result.indexOf(",") + 1);
-          if (base64) resolve(base64);
-          else reject(new Error("Пустой файл"));
-        };
-        reader.onerror = () => reject(new Error("Не удалось прочитать файл"));
-        reader.readAsDataURL(file);
-      });
-      const signature = atob(data.slice(0, 8));
-      if (signature === "GIF87a" || signature === "GIF89a") {
-        setError("GIF не поддерживается. Выберите JPEG, PNG или WebP.");
-        return;
-      }
-      setAttachment({
-        payload: { data, mime_type: file.type },
-        name: file.name,
-        previewUrl: URL.createObjectURL(file)
-      });
-    } catch {
-      setError("Не удалось подготовить изображение");
-    }
-  };
-
   return (
     <ChatShell>
       {error && <p className="error global-error" role="alert">{error}</p>}
@@ -228,15 +182,12 @@ export function App() {
         input={input}
         pending={pending}
         historyLoading={historyLoading}
-        attachment={attachment ? { name: attachment.name, previewUrl: attachment.previewUrl } : null}
         onInputChange={setInput}
         onOpenSession={openSession}
         onStartSession={startSession}
         onDeleteSession={removeSession}
         onRefreshHistory={() => { if (activeId) void loadHistory(activeId); }}
         onSend={sendMessage}
-        onAttach={attachImage}
-        onRemoveAttachment={() => setAttachment(null)}
       />
     </ChatShell>
   );

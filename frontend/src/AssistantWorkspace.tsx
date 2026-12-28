@@ -1,4 +1,4 @@
-import { type ChangeEvent, type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { type ChatMessage, type WebSession } from "./api";
 import { Icon } from "./Icon";
@@ -11,15 +11,12 @@ type AssistantWorkspaceProps = {
   input: string;
   pending: boolean;
   historyLoading: boolean;
-  attachment: { name: string; previewUrl: string } | null;
   onInputChange: (value: string) => void;
   onOpenSession: (id: string) => void;
   onStartSession: () => void;
   onDeleteSession: (id: string) => void;
   onRefreshHistory: () => void;
   onSend: (event: FormEvent<HTMLFormElement>) => void;
-  onAttach: (event: ChangeEvent<HTMLInputElement>) => void;
-  onRemoveAttachment: () => void;
 };
 
 const suggestions = [
@@ -62,15 +59,12 @@ export function AssistantWorkspace({
   input,
   pending,
   historyLoading,
-  attachment,
   onInputChange,
   onOpenSession,
   onStartSession,
   onDeleteSession,
   onRefreshHistory,
   onSend,
-  onAttach,
-  onRemoveAttachment
 }: AssistantWorkspaceProps) {
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const historyToggle = useRef<HTMLButtonElement>(null);
@@ -269,20 +263,6 @@ export function AssistantWorkspace({
               followTail.current = true;
               onSend(event);
             }}>
-              {attachment && (
-                <div className="assistant-attachment">
-                  <img alt="" src={attachment.previewUrl} />
-                  <span>{attachment.name}</span>
-                  <button
-                    aria-label="Открепить изображение"
-                    className="assistant-icon-button"
-                    disabled={pending}
-                    onClick={onRemoveAttachment}
-                    title="Открепить изображение"
-                    type="button"
-                  ><Icon name="x" /></button>
-                </div>
-              )}
               <label className="assistant-sr-only" htmlFor="assistant-message">Сообщение</label>
               <textarea
                 aria-describedby="assistant-composer-hint"
@@ -292,7 +272,7 @@ export function AssistantWorkspace({
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
-                    if (input.trim() || attachment) event.currentTarget.form?.requestSubmit();
+                    if (input.trim()) event.currentTarget.form?.requestSubmit();
                   }
                 }}
                 placeholder="Напишите сообщение…"
@@ -301,21 +281,10 @@ export function AssistantWorkspace({
                 value={input}
               />
               <div className="assistant-composer-row">
-                <label className="assistant-attach" title="Прикрепить изображение">
-                  <Icon name="paperclip" />
-                  <span className="assistant-sr-only">Прикрепить изображение</span>
-                  <input
-                    accept="image/jpeg,image/png,image/webp"
-                    className="assistant-sr-only"
-                    disabled={pending}
-                    onChange={onAttach}
-                    type="file"
-                  />
-                </label>
                 <button
                   aria-label="Отправить"
                   className="assistant-send"
-                  disabled={pending || (!input.trim() && !attachment)}
+                  disabled={pending || !input.trim()}
                   title="Отправить"
                   type="submit"
                 ><Icon name="arrow-up" /> <span>Отправить</span></button>

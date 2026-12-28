@@ -28,7 +28,6 @@ from acp.schema import (
     AgentMessageChunk,
     ClientCapabilities,
     HttpMcpServer,
-    ImageContentBlock,
     Implementation,
     RequestPermissionResponse,
     StopReason,
@@ -83,21 +82,6 @@ class OrderedNotificationDispatcher(DefaultMessageDispatcher):
 
     async def _dispatch_notification(self, message: dict[str, Any]) -> None:
         await self._notification_runner(message)
-
-
-#: Instruction prepended to the ACP prompt when an image is attached.
-#: Without it, the model may try to locate tooling for opening the image
-#: instead of analyzing the inline pixels it already received.
-IMAGE_INLINE_INSTRUCTION = (
-    "К сообщению прикреплено изображение; оно передано тебе inline — пиксели доступны. "
-    "Проанализируй изображение непосредственно, не вызывая инструменты и не читая файлы. "
-    "Ответь по его содержимому.\n\n"
-)
-
-
-def with_image_instruction(text: str) -> str:
-    """Return the prompt text with the inline-image instruction prepended."""
-    return IMAGE_INLINE_INSTRUCTION + text
 
 
 class HermesCallbacks(Client):
@@ -308,7 +292,7 @@ class HermesClientManager:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
-                # ACP JSON lines can include long tool results and image data.
+                # ACP JSON lines can include long tool results.
                 limit=50 * 1024 * 1024,
                 env={"MAI_LLM_SOCKET": llm_metrics.socket_path,
                      "OPENAI_API_KEY": settings.llm_api_key or os.getenv("OPENAI_API_KEY", ""),
@@ -452,7 +436,6 @@ class HermesClientManager:
         session_id: str,
         hermes_session_id: str,
         text: str,
-        content_blocks: dict[str, str] | None = None,
     ) -> tuple[str, str]:
         with log_operation("hermes.prompt") as operation:
             async with self._session(session_id):
@@ -467,14 +450,6 @@ class HermesClientManager:
                         operation.error_code = "hermes_unavailable"
                     raise
                 prompt_blocks: list[Any] = [TextContentBlock(type="text", text=text)]
-                if content_blocks is not None:
-                    prompt_blocks.append(
-                        ImageContentBlock(
-                            type="image",
-                            data=content_blocks["data"],
-                            mime_type=content_blocks["mime_type"],
-                        )
-                    )
                 entry.callbacks.begin_prompt(entry.session_id)
                 try:
                     async with asyncio.timeout(get_settings().acp_prompt_timeout_seconds):
