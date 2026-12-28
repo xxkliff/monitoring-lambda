@@ -485,3 +485,12 @@ def test_prompt_waits_for_queued_acp_notifications(monkeypatch, events):
         )["outcome"]
         == "ok"
     )
+
+
+def test_unsafe_values_in_allowed_fields_are_omitted(events):
+    log_event("name@example.invalid", error_code="name@example.invalid", action="Bearer hidden",
+              tool_kind="private-value", total_tokens="sensitive", outcome="ok")
+    record = events()[0]
+    assert record["event"] == "unknown"
+    assert record["outcome"] == "ok"
+    assert not set(record).intersection({"action", "error_code", "tool_kind", "total_tokens"})

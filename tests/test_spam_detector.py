@@ -110,3 +110,22 @@ def test_capacity_one_under_session_churn(clock):
 def test_invalid_capacity_is_rejected(capacity):
     with pytest.raises(ValueError, match="max_sessions"):
         spam.SpamDetector(max_sessions=capacity)
+
+
+def test_capacity_does_not_extend_window(clock):
+    detector = spam.SpamDetector(limit=2, capacity=3, window=10)
+    assert detector.record("A") == (False, 0)
+    clock.now = 1
+    assert detector.record("A") == (True, 0)
+    assert detector.record("A") == (False, 0)
+    clock.now = 9.8
+    assert detector.record("A") == (False, 1)
+    assert detector.record("B") == (False, 0)
+    clock.now = 10
+    assert detector.record("A") == (False, 0)
+
+
+@pytest.mark.parametrize("options", [{"limit": 0}, {"window": 0}, {"window": float("nan")}, {"capacity": 9}])
+def test_invalid_spam_options(options):
+    with pytest.raises(ValueError):
+        spam.SpamDetector(**options)

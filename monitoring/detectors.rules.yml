@@ -1,0 +1,122 @@
+groups:
+  - name: mai-detectors
+    interval: 30s
+    rules:
+      - alert: MaiTrafficSpike
+        expr: sum(rate(mai_http_requests_total{job="mai-agent"}[2m])) > 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP traffic above 20 requests per second"
+      - alert: MaiHighErrorRate
+        expr: |
+          (sum(rate(mai_http_errors_total{job="mai-agent"}[5m]))
+            / sum(rate(mai_http_requests_total{job="mai-agent"}[5m])) > 0.05)
+          and sum(increase(mai_http_requests_total{job="mai-agent"}[5m])) >= 100
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HTTP 5xx ratio above 5 percent"
+      - alert: MaiToolLoop
+        expr: sum(increase(mai_tool_loops_total{job="mai-agent"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated identical tool calls detected"
+      - alert: MaiChatRateLimited
+        expr: sum by (channel) (increase(mai_messages_rate_limited_total{job="mai-agent"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat message limit reached"
+      - alert: MaiTokenBudgetExceeded
+        expr: sum by (scope) (increase(mai_token_budget_exceeded_total{job="mai-agent"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Token budget exceeded"
+      - alert: MaiSessionTerminated
+        expr: sum by (channel) (increase(mai_moderation_actions_total{job="mai-agent",action="terminate"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chat closed by moderation"
+      - alert: MaiAgentDown
+        expr: up{job="mai-agent"} == 0 or absent(up{job="mai-agent"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MAI-Agent metrics unavailable"
+      - alert: MaiLLMHighLatency
+        expr: |
+          histogram_quantile(0.95, sum by (source, le) (rate(mai_llm_request_duration_seconds_bucket{job="mai-agent"}[5m]))) > 30
+          and sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m])) >= 20
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "LLM p95 latency above threshold"}
+      - alert: MaiLLMErrorRate
+        expr: |
+          (sum by (source) (rate(mai_llm_errors_total{job="mai-agent",reason!="cancelled"}[5m]))
+          / sum by (source) (rate(mai_llm_requests_total{job="mai-agent"}[5m])) > 0.10)
+          and sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m])) >= 20
+          unless sum by (source) (increase(mai_llm_errors_total{job="mai-agent",reason!="cancelled"}[5m]))
+          >= sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m]))
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Elevated LLM failure ratio"}
+      - alert: MaiLLMUnavailable
+        expr: |
+          sum by (source) (increase(mai_llm_errors_total{job="mai-agent",reason!="cancelled"}[5m]))
+          >= sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m]))
+          and sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m])) >= 5
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "All observed LLM attempts failed"}
+      - alert: MaiHTTPHighLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(mai_http_request_duration_seconds_bucket{job="mai-agent"}[5m]))) > 45
+          and sum(increase(mai_http_request_duration_seconds_count{job="mai-agent"}[5m])) >= 50
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "HTTP p95 latency above threshold"}
+      - alert: MaiHTTPOverload
+        expr: max(mai_http_requests_in_progress{job="mai-agent"}) > 100
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Too many concurrent HTTP requests"}
+      - alert: MaiToolErrorRate
+        expr: |
+          (increase(mai_tool_errors_total{job="mai-agent"}[5m])
+          / clamp_min(increase(mai_tool_calls_total{job="mai-agent"}[5m]), 1) > 0.10)
+          and increase(mai_tool_calls_total{job="mai-agent"}[5m]) >= 30
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Hermes tool error ratio above 10 percent"}
+      - alert: MaiModerationDegraded
+        expr: |
+          (sum by (channel) (increase(mai_moderation_total{job="mai-agent",result=~"error|limited"}[10m]))
+          / clamp_min(sum by (channel) (increase(mai_moderation_total{job="mai-agent"}[10m])), 1) > 0.10)
+          and sum by (channel) (increase(mai_moderation_total{job="mai-agent"}[10m])) >= 50
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Text moderation error or queue limit ratio above 10 percent"}
+      - alert: MaiContainerHighMemory
+        expr: |
+          container_memory_working_set_bytes{name!=""} / 1073741824 > 1.5
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Container memory usage above 1.5 GiB"}
+      - alert: MaiModerationWarnSpike
+        expr: |
+          sum by (channel) (increase(mai_moderation_actions_total{job="mai-agent",action="warn"}[10m])) >= 10
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Elevated moderation warning count"}
+      - alert: MaiCadvisorDown
+        expr: up{job="cadvisor"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Container resource metrics collector unavailable"}

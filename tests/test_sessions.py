@@ -111,16 +111,10 @@ def test_delete_session(client, monkeypatch):
     assert state["closed"] == [session_id]
 
 
-def test_telegram_chat_maps_to_single_session(client, monkeypatch):
+def test_browser_cannot_bind_telegram_sessions(client, monkeypatch):
     _mock_hermes(monkeypatch)
-    first = client.post(
-        "/chat/sessions", json={"source": "telegram", "external_id": "42"}
-    ).json()
-    second = client.post(
-        "/chat/sessions", json={"source": "telegram", "external_id": "42"}
-    ).json()
-    assert first["id"] == second["id"]
-    assert first["source"] == "telegram"
+    assert client.post("/chat/sessions", json={"source": "telegram", "external_id": "42"}).status_code == 422
+    assert client.post("/chat/sessions", json={"external_id": "42"}).status_code == 422
 
 
 def test_two_sessions_are_isolated(client, monkeypatch):
@@ -149,3 +143,12 @@ def test_image_instruction_is_prepended_for_prompts():
     text = with_image_instruction("опиши")
     assert text.startswith("К сообщению прикреплено изображение")
     assert text.endswith("опиши")
+
+
+def test_gif_rejected_even_with_allowed_mime(client, monkeypatch):
+    _mock_hermes(monkeypatch)
+    sid = client.post("/chat/sessions", json={}).json()["id"]
+    for mime, header in (("image/gif", b"GIF89a"), ("image/png", b"GIF87a"), ("image/jpeg", b"GIF89a")):
+        image = {"mime_type": mime, "data": base64.b64encode(header).decode()}
+        response = client.post(f"/chat/sessions/{sid}/messages", json={"content": "test", "image": image})
+        assert response.status_code == 422

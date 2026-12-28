@@ -1,5 +1,5 @@
 discovery.docker "backend" {
-  host = "unix:///var/run/docker.sock"
+  host = sys.env("DOCKER_HOST")
 
   filter {
     name   = "label"
@@ -18,7 +18,7 @@ discovery.relabel "backend" {
 }
 
 loki.source.docker "backend" {
-  host       = "unix:///var/run/docker.sock"
+  host       = sys.env("DOCKER_HOST")
   targets    = discovery.relabel.backend.output
   forward_to = [loki.process.backend.receiver]
 }
@@ -69,4 +69,85 @@ loki.write "monitoring" {
   endpoint {
     url = sys.env("LOKI_PUSH_URL")
   }
+}
+
+discovery.docker "access" {
+  host = sys.env("DOCKER_HOST")
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.service=access-api"]
+  }
+}
+
+discovery.relabel "access" {
+  targets = discovery.docker.access.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex = "monitoring-lab"
+    action = "keep"
+  }
+}
+
+loki.source.docker "access" {
+  host = sys.env("DOCKER_HOST")
+  targets = discovery.relabel.access.output
+  forward_to = [loki.process.access.receiver]
+}
+
+loki.process "access" {
+  stage.static_labels {
+    values = { service = "mai-access-api" }
+  }
+  stage.json {
+    drop_malformed = true
+    expressions = { event = "" }
+  }
+  stage.labels {
+    values = { event = "" }
+  }
+  stage.match {
+    selector = `{service="mai-access-api", event!="access"}`
+    action = "drop"
+  }
+  stage.label_keep {
+    values = ["service"]
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+discovery.docker "keycloak" {
+  host = sys.env("DOCKER_HOST")
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.service=keycloak"]
+  }
+}
+
+discovery.relabel "keycloak" {
+  targets = discovery.docker.keycloak.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex = "mai-keycloak"
+    action = "keep"
+  }
+}
+
+loki.source.docker "keycloak" {
+  host       = sys.env("DOCKER_HOST")
+  targets    = discovery.relabel.keycloak.output
+  forward_to = [loki.process.keycloak.receiver]
+}
+
+loki.process "keycloak" {
+  stage.static_labels {
+    values = { service = "mai-keycloak" }
+  }
+  stage.match {
+    selector = `{service="mai-keycloak"} !~ "org\\.keycloak\\.events|type=.*LOGIN|operationType="`
+    action   = "drop"
+  }
+  stage.label_keep {
+    values = ["service"]
+  }
+  forward_to = [loki.write.monitoring.receiver]
 }

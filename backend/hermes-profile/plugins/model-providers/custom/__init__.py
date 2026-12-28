@@ -57,6 +57,15 @@ MAI_HOST = "api-ai.mai.ru"
 # main-model client and all auxiliary-client factories resolve to the same
 # class, regardless of lazy proxies or import timing. Hermes sources are
 # untouched; this is profile-layer runtime configuration.
+def _mai_origin(url):
+    try:
+        parsed = urlparse(str(url or ""))
+        return (parsed.scheme == "https" and parsed.hostname == "api-ai.mai.ru"
+                and parsed.port in (None, 443) and parsed.username is None)
+    except ValueError:
+        return False
+
+
 def _install_mai_auth_header_fix() -> None:
     try:
         import openai as _openai_mod
@@ -70,7 +79,7 @@ def _install_mai_auth_header_fix() -> None:
         base = kwargs.get("base_url")
         if base is None and len(args) > 1:
             base = args[1]
-        if "api-ai.mai.ru" not in str(base or ""):
+        if not _mai_origin(base):
             return False
         key = kwargs.get("api_key")
         if key is None and args:
@@ -127,11 +136,9 @@ def _install_mai_httpx_fix() -> None:
         return
 
     def _fix_request(request) -> None:
-        try:
-            url = str(getattr(request, "url", "") or "")
-        except Exception:
-            return
-        if "api-ai.mai.ru" not in url:
+        # A redirect creates a new request. Do not forward the relay credential.
+        request.headers.pop("x-api-key", None)
+        if not _mai_origin(request.url):
             return
         key = (
             os.environ.get("OPENAI_API_KEY", "")
@@ -142,112 +149,57 @@ def _install_mai_httpx_fix() -> None:
         request.headers.pop("Authorization", None)
         request.headers["x-api-key"] = key
 
-    _orig_send = _httpx_mod.Client.send
+    def _attempt(request):
+        if (os.getenv("MAI_LLM_SOCKET") and request.method == "POST"
+                and _mai_origin(request.url)
+                and request.url.path.endswith(("/chat/completions", "/responses", "/completions"))):
+            from app.llm_metrics import Attempt
+            return Attempt()
+        return None
+
+    _orig_send = _httpx_mod.Client._send_single_request
 
     def _sync_send(self, request, *args, **kwargs):
         _fix_request(request)
-        return _orig_send(self, request, *args, **kwargs)
+        attempt = _attempt(request)
+        try:
+            response = _orig_send(self, request, *args, **kwargs)
+        except BaseException as exc:
+            if attempt:
+                attempt.finish(exc)
+            raise
+        return attempt.response(response) if attempt else response
 
-    _httpx_mod.Client.send = _sync_send
+    _httpx_mod.Client._send_single_request = _sync_send
 
-    _orig_asend = _httpx_mod.AsyncClient.send
+    _orig_asend = _httpx_mod.AsyncClient._send_single_request
 
     async def _async_send(self, request, *args, **kwargs):
         _fix_request(request)
-        return await _orig_asend(self, request, *args, **kwargs)
+        attempt = _attempt(request)
+        try:
+            response = await _orig_asend(self, request, *args, **kwargs)
+        except BaseException as exc:
+            if attempt:
+                attempt.finish(exc)
+            raise
+        return attempt.response(response) if attempt else response
 
-    _httpx_mod.AsyncClient.send = _async_send
+    _httpx_mod.AsyncClient._send_single_request = _async_send
     _httpx_mod._mai_httpx_patched = True
 
 
 _install_mai_httpx_fix()
 
 
-# ── Third fix: ACP toolset override (2026-11-21, re-scoped 2026-11-23) ───────
-# The ACP adapter (acp_adapter/session.py::_make_agent) hardcodes
-# enabled_toolsets=["hermes-acp"] and ignores platform_toolsets.acp from
-# config.yaml. The stock "hermes-acp" preset is a coding-agent surface.
-#
-# 2026-11-21: trimmed to session_search only — the model made long filesystem
-# detours, the web tools had no paid API keys, and skill_manage triggered a
-# slow post-turn background skill review (~100 s model calls).
-#
-# 2026-11-23: re-scoped to a 10-tool native surface (terminal, files, code,
-# memory, session_search, todo) per the product concept.
-#
-# 2026-11-23 (final, user decision): ALL Hermes functions are enabled. The
-# preset is now the FULL tool registry (every tool the installed hermes-agent
-# knows, resolved dynamically so future tools are included automatically).
-# Tools whose availability requirements are not met in this environment
-# (browser without Chromium, x_search without xAI credentials, spotify,
-# discord, feishu, homeassistant, yuanbao, kanban, GUI-only project tools,
-# ...) are NOT hard errors: each tool's own check_fn marks it unavailable
-# for the turn (tools/registry.py: "dependent tools will be unavailable").
-# Session MCP tools (sql_query, ФИС ГИА) are registered per
-# ACP session and are not gated by this toolset — they stay available.
+# ACP also registers the session MCP server separately. Never expand the
+# native preset to the full registry (shell, code execution and file writes).
 def _install_mai_acp_toolset_override() -> None:
-    try:
-        import toolsets as _toolsets_mod
-    except Exception:
-        return
-    preset = _toolsets_mod.TOOLSETS.get("hermes-acp")
-    if not isinstance(preset, dict):
-        return
+    import toolsets
 
-    def _all_tools() -> list:
-        """Full tool registry, resolved at call time (the registry is only
-        complete after all tool modules have been imported, which happens
-        after plugin load)."""
-        try:
-            from model_tools import get_all_tool_names
-
-            names = list(get_all_tool_names())
-        except Exception:
-            names = []
-        for name in (
-            "terminal", "process",
-            "read_file", "write_file", "patch", "search_files",
-            "execute_code",
-            "memory", "session_search", "todo",
-        ):
-            if name not in names:
-                names.append(name)
-        return names
-
-    # Static preset: best available at plugin-load time (fallback for callers
-    # that read TOOLSETS['hermes-acp']['tools'] directly).
-    preset["tools"] = _all_tools()
+    preset = toolsets.TOOLSETS["hermes-acp"]
+    preset["tools"] = []
     preset["includes"] = []
-
-    # Lazy completion: at session-build time (model_tools._compute_tool
-    # definitions → resolve_toolset("hermes-acp")) return the FULL registry
-    # so every installed tool is enabled, whatever the plugin-load-time
-    # registry state was.
-    _orig_resolve = _toolsets_mod.resolve_toolset
-    if not getattr(_orig_resolve, "_mai_full_toolset_wrapped", False):
-
-        def _wrapped_resolve(name, visited=None, *, include_registry=True):
-            result = list(
-                _orig_resolve(name, visited, include_registry=include_registry)
-            )
-            if name == "hermes-acp":
-                try:
-                    extra = _all_tools()
-                    result = list(dict.fromkeys([*result, *extra]))
-                except Exception:
-                    pass
-            return result
-
-        _wrapped_resolve._mai_full_toolset_wrapped = True
-        _toolsets_mod.resolve_toolset = _wrapped_resolve
-
-    # model_tools binds resolve_toolset by name at import time — if it is
-    # already imported, rebind the wrapper there too.
-    import sys as _sys
-
-    _mt = _sys.modules.get("model_tools")
-    if _mt is not None:
-        _mt.resolve_toolset = _toolsets_mod.resolve_toolset
 
 
 _install_mai_acp_toolset_override()

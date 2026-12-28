@@ -9,7 +9,7 @@ services:
       # created and maintained by `python -m app.init_databases` on startup.
       POSTGRES_DB: ${POSTGRES_DB:-mai_backend}
       POSTGRES_USER: ${POSTGRES_USER:-mai_agent}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -23,7 +23,7 @@ services:
       context: ./backend
     environment:
       APP_ENV: ${APP_ENV:-development}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mai_agent}:${POSTGRES_PASSWORD:-change_me}@postgres:5432/${POSTGRES_DB:-mai_backend}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mai_agent}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mai_backend}
       ACP_TRANSPORT: ${ACP_TRANSPORT:-stdio}
       HERMES_COMMAND: ${HERMES_COMMAND:-hermes-acp}
       HERMES_CWD: ${HERMES_CWD:-/app}
@@ -35,7 +35,7 @@ services:
       TOKEN_WINDOW_SECONDS: ${TOKEN_WINDOW_SECONDS:-60}
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
       HERMES_IDLE_TIMEOUT_SECONDS: ${HERMES_IDLE_TIMEOUT_SECONDS:-900}
-      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://backend:8000/mcp}
+      MAI_SYNTHETIC_DEMO: ${MAI_SYNTHETIC_DEMO:-0}
       LLM_BASE_URL: ${LLM_BASE_URL:-${QWEN_BASE_URL:-https://api-ai.mai.ru/v1}}
       LLM_API_KEY: ${LLM_API_KEY:-${QWEN_API_KEY:-}}
       OPENAI_API_KEY: ${LLM_API_KEY:-${QWEN_API_KEY:-}}
@@ -51,7 +51,7 @@ services:
       # first use; the container has no unrestricted egress and the download
       # hangs the agent turn. Disable it (inherited by hermes-acp via env).
       TIRITH_ENABLED: "false"
-    command: ["sh", "-c", "python -m app.init_databases && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    command: ["sh", "-c", "python -m app.init_databases && alembic upgrade head && exec uvicorn app.main:app --no-access-log --host 0.0.0.0 --port 8000"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3).close()"]
       interval: 5s
@@ -65,12 +65,16 @@ services:
       # recreation so agent sessions and long-term memory persist.
       - moderation_data:/var/lib/mai-moderation
       - hermes_home:/root/.hermes
+      # Existing home volumes must not shadow the restricted profile.
+      - ./backend/hermes-profile/config.yaml:/root/.hermes/config.yaml:ro
+      - ./backend/hermes-profile/SOUL.md:/root/.hermes/SOUL.md:ro
+      - ./backend/hermes-profile/plugins/model-providers/custom:/root/.hermes/plugins/model-providers/custom:ro
     depends_on:
       postgres:
         condition: service_healthy
     networks:
       default: {}
-      monitoring:
+      scrape:
         aliases:
           - mai-agent-backend
 
@@ -90,6 +94,6 @@ volumes:
 
 networks:
   default: {}
-  monitoring:
+  scrape:
     external: true
-    name: monitoring
+    name: mai-scrape

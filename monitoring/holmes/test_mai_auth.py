@@ -29,3 +29,14 @@ finally:
     else:
         os.environ["MAI_API_KEY"] = previous
 print("MAI authentication checks passed; no network calls made.")
+
+for endpoint in ("http://api-ai.mai.ru/v1", "https://api-ai.mai.ru:444/v1"):
+    try:
+        mai_auth(httpx.Request("POST", endpoint))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Untrusted relay transport")
+redirect = httpx.Request("GET","https://example.invalid/",headers={"x-api-key":"fixture"})
+mai_auth(redirect)
+assert "x-api-key" not in redirect.headers

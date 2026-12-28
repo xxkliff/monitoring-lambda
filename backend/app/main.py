@@ -5,17 +5,20 @@ from pathlib import Path
 
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy.exc import SQLAlchemyError
 from fastapi.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app import llm_metrics
+from app.active_sessions import cleanup_loop, trackers
 from app.config import get_settings
 from app.event_logging import configure_event_logging
 from app.db import engine
 from app.detectors.traffic import TrafficMiddleware
 from app.hermes_client import hermes_manager
 from app.mcp_tools import mcp
+from app.service_auth import InternalMCP, authorized, metrics_token
 from app.routers import chat
 from app.telegram_service import telegram_service
 
@@ -39,12 +42,16 @@ async def lifespan(app: FastAPI):
     if settings.app_env == "test":
         yield
         return
-    async with mcp_app.lifespan(app):
+    async with mcp_app.lifespan(app), llm_metrics.listen():
         await telegram_service.start()
         reaper = asyncio.create_task(hermes_manager.reap_idle(), name="mai-agent-hermes-reaper")
+        cleanup = asyncio.create_task(cleanup_loop(list(trackers.values())), name="active-sessions")
         try:
             yield
         finally:
+            cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup
             await telegram_service.stop()
             reaper.cancel()
             with suppress(asyncio.CancelledError):
@@ -81,7 +88,9 @@ def readiness() -> dict[str, str]:
     return {"status": "ready"}
 
 @app.get("/metrics", include_in_schema=False)
-def metrics():
+def metrics(request: Request):
+    if not authorized(request.scope, metrics_token()):
+        return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
     return Response(
         content=generate_latest(),
         headers={"Content-Type": CONTENT_TYPE_LATEST}
@@ -89,7 +98,7 @@ def metrics():
 
 
 try:
-    app.mount("/", mcp_app)
+    app.mount("/", InternalMCP(mcp_app))
 except AttributeError:
     # FastMCP versions without HTTP mounting can still run the registered tools separately.
     pass

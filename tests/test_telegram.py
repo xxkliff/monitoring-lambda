@@ -342,3 +342,16 @@ def test_new_command_end_to_end_with_real_manager(client, monkeypatch):
     # The next message landed in the NEW Hermes session.
     assert second_hermes_id == f"hermes-real-{connections[1].number}"
     assert first_hermes_id == f"hermes-real-{connections[0].number}"
+
+
+def test_telegram_rejects_gif_before_hermes(client, monkeypatch):
+    import asyncio
+
+    state = _mock_hermes(monkeypatch)
+    fake = FakeBotAPI(file_content=b"GIF89a", file_path="photos/test.png")
+    _install_fake_bot(monkeypatch, fake)
+    animation = {"message": {"chat": {"id": 42}, "animation": {"file_id": "demo"}}}
+    for update in (animation, _update(1, 42, None, photos=True)):
+        asyncio.run(tg_module.telegram_service._handle_update("token", update))
+    assert len(fake.sent) == 2 and all("GIF" in message for message in fake.sent)
+    assert not state["prompts"]

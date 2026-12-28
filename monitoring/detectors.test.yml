@@ -1,0 +1,57 @@
+rule_files: [detectors.rules.yml]
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'mai_http_requests_total{job="mai-agent"}'
+        values: '0+900x12'
+      - series: 'mai_http_errors_total{job="mai-agent"}'
+        values: '0+90x12'
+      - series: 'mai_tool_loops_total{job="mai-agent"}'
+        values: '0 1+0x11'
+      - series: 'mai_messages_rate_limited_total{job="mai-agent",channel="web"}'
+        values: '0 1+0x11'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MaiTrafficSpike
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: MaiTrafficSpike
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "HTTP traffic above 20 requests per second"}
+      - eval_time: 5m
+        alertname: MaiHighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "HTTP 5xx ratio above 5 percent"}
+      - eval_time: 1m
+        alertname: MaiToolLoop
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Repeated identical tool calls detected"}
+      - eval_time: 1m
+        alertname: MaiChatRateLimited
+        exp_alerts:
+          - exp_labels: {severity: warning, channel: web}
+            exp_annotations: {summary: "Chat message limit reached"}
+      - eval_time: 6m
+        alertname: MaiChatRateLimited
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'mai_token_budget_exceeded_total{job="mai-agent",scope="session"}'
+        values: '0 1 1'
+      - series: 'mai_moderation_actions_total{job="mai-agent",channel="telegram",action="terminate"}'
+        values: '0 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MaiTokenBudgetExceeded
+        exp_alerts:
+          - exp_labels: {severity: warning, scope: session}
+            exp_annotations: {summary: "Token budget exceeded"}
+      - eval_time: 1m
+        alertname: MaiSessionTerminated
+        exp_alerts:
+          - exp_labels: {severity: warning, channel: telegram}
+            exp_annotations: {summary: "Chat closed by moderation"}

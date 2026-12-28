@@ -26,10 +26,7 @@
 │  • диалог, планирование, память MEMORY.md              │
 │  • история — state.db (SQLite), восстановление через   │
 │    ACP session/load replay                             │
-│  • штатные инструменты:                                │
-│    terminal, process, read_file, write_file, patch,    │
-│    search_files, execute_code, memory, session_search, │
-│    todo                                                │
+│  • штатный инструмент планирования todo                │
 │  • изображения — нативный vision модели                │
 └──────────────┬─────────────────────────────────────────┘
                │ MCP (без привязки к профилям)
@@ -39,7 +36,7 @@
 │  • search_synthetic_ege_results — ФИС ГИА (чтение)     │
 │  • list_synthetic_ege_candidates — ФИС ГИА (чтение)    │
 │  • get_synthetic_ege_results — ФИС ГИА (чтение)        │
-│  • sql_query — произвольный SQL, своя БД агента        │
+│  • read_admissions — только чтение данных              │
 │    (500 строк — лимит вывода SELECT)                   │
 └──────────────┬─────────────────────────────────────────┘
                ▼
@@ -84,11 +81,8 @@
 - **важная особенность**: ACP-адаптер хардкодит набор инструментов пресетом
   `hermes-acp`. Состав пресета задаётся в плагине
   `plugins/model-providers/custom`
-  (`_install_mai_acp_toolset_override`): полный реестр инструментов Hermes
-  резолвится в момент сборки сессии (все штатные инструменты, включая
-  terminal/файлы/execute_code; web_search/web_extract доступны, но в среде
-  не работают — см. SOUL.md). Интернет — через собственные инструменты
-  Hermes (терминал, curl, Python).
+  (`_install_mai_acp_toolset_override`) оставляет только todo.
+  Доступ к данным предоставляет MCP.
 
 ### Web (React + TypeScript)
 Простой чат без регистрации и токенов:
@@ -127,14 +121,8 @@
 2. **Своя БД MAI-Agent** — отдельная БД `mai_agent`: абитуриенты
    `applicants`, баллы ЕГЭ `ege_scores`, заявления `applications`,
    рейтинги `ratings`, материалы приёма `knowledge_*`. Доступ агента —
-   `sql_query`: произвольная SQL-команда PostgreSQL (SELECT, INSERT,
-   UPDATE, DELETE, CREATE/ALTER/DROP и другие; в демонстрационной версии
-   доступ намеренно открыт — без RBAC и ограничений по типам команд);
-   одна команда на вызов; лимит 500 строк действует только на вывод
-   результата SELECT, не на выполнение. Агент сам переносит данные из
-   ФИС (через MCP) в свою БД (через SQL) и работает с ними.
-3. **Интернет** — собственные инструменты Hermes: терминал, curl, Python
-   (requests/urllib).
+   `read_admissions` с фиксированными полями и точными фильтрами.
+   До 500 строк на одну страницу. Все запросы MCP выполняются в режиме чтения.
 
 Служебная БД `mai_backend` (agent_sessions, telegram_checkpoints, alembic)
 доступна только Backend и ни одному MCP-инструменту не видна.

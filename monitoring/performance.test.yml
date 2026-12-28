@@ -1,0 +1,78 @@
+rule_files: [detectors.rules.yml]
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'mai_llm_requests_total{job="mai-agent",source="hermes"}'
+        values: '0+20x12'
+      - series: 'mai_llm_errors_total{job="mai-agent",source="hermes",reason="timeout"}'
+        values: '0+4x12'
+      - series: 'mai_llm_request_duration_seconds_bucket{job="mai-agent",source="hermes",le="30"}'
+        values: '0+1x12'
+      - series: 'mai_llm_request_duration_seconds_bucket{job="mai-agent",source="hermes",le="60"}'
+        values: '0+20x12'
+      - series: 'mai_llm_request_duration_seconds_bucket{job="mai-agent",source="hermes",le="+Inf"}'
+        values: '0+20x12'
+      - series: 'mai_llm_requests_total{job="mai-agent",source="moderation"}'
+        values: '0+10x12'
+      - series: 'mai_llm_errors_total{job="mai-agent",source="moderation",reason="server"}'
+        values: '0+10x12'
+      - series: 'mai_http_request_duration_seconds_bucket{job="mai-agent",le="45"}'
+        values: '0+1x12'
+      - series: 'mai_http_request_duration_seconds_bucket{job="mai-agent",le="90"}'
+        values: '0+20x12'
+      - series: 'mai_http_request_duration_seconds_bucket{job="mai-agent",le="+Inf"}'
+        values: '0+20x12'
+      - series: 'mai_http_request_duration_seconds_count{job="mai-agent"}'
+        values: '0+20x12'
+      - series: 'mai_http_requests_in_progress{job="mai-agent"}'
+        values: '110x8 5x3'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: MaiHTTPOverload
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: MaiHTTPOverload
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Too many concurrent HTTP requests"}
+      - eval_time: 5m
+        alertname: MaiHTTPOverload
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: MaiLLMHighLatency
+        exp_alerts:
+          - exp_labels: {severity: warning, source: hermes}
+            exp_annotations: {summary: "LLM p95 latency above threshold"}
+      - eval_time: 5m
+        alertname: MaiLLMErrorRate
+        exp_alerts:
+          - exp_labels: {severity: warning, source: hermes}
+            exp_annotations: {summary: "Elevated LLM failure ratio"}
+      - eval_time: 5m
+        alertname: MaiLLMUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical, source: moderation}
+            exp_annotations: {summary: "All observed LLM attempts failed"}
+      - eval_time: 5m
+        alertname: MaiHTTPHighLatency
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "HTTP p95 latency above threshold"}
+  - interval: 30s
+    input_series:
+      - series: 'mai_llm_requests_total{job="mai-agent",source="hermes"}'
+        values: '0 1x11'
+      - series: 'mai_llm_errors_total{job="mai-agent",source="hermes",reason="server"}'
+        values: '0 1x11'
+      - series: 'mai_llm_requests_total{job="mai-agent",source="moderation"}'
+        values: '0+10x12'
+      - series: 'mai_llm_errors_total{job="mai-agent",source="moderation",reason="cancelled"}'
+        values: '0+10x12'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MaiLLMUnavailable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: MaiLLMErrorRate
+        exp_alerts: []

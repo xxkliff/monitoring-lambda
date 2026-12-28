@@ -1,4 +1,6 @@
 from functools import lru_cache
+import os
+from pathlib import Path
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,7 +23,10 @@ class Settings(BaseSettings):
     token_window_seconds: int = Field(default=60, ge=1)
     hermes_max_processes: int = Field(default=8, ge=1)
     hermes_idle_timeout_seconds: int = Field(default=900, ge=1)
-    mcp_public_url: str = "http://localhost:8000/mcp"
+    db_pool_size: int = Field(default=20, ge=1)
+    db_max_overflow: int = Field(default=20, ge=0)
+    db_pool_timeout: int = Field(default=10, ge=1)
+    db_pool_recycle: int = Field(default=1800, ge=60)
     llm_base_url: str | None = Field(
         default=None, validation_alias=AliasChoices("LLM_BASE_URL", "QWEN_BASE_URL")
     )
@@ -46,7 +51,7 @@ class Settings(BaseSettings):
     # server. The Backend service DB (database_url above) stores only
     # operational data (agent_sessions, telegram_checkpoints). The agent's
     # own database (applicants, applications, ege_scores, ratings,
-    # knowledge_*) is reachable through the sql_query MCP tool, and the
+    # knowledge_*) is reachable through the read_admissions MCP tool, and the
     # synthetic ФИС ГИА database (EGE results source) through the ФИС MCP
     # tools. The names below are swapped into the database_url path.
     own_db_name: str = "mai_agent"
@@ -57,4 +62,9 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    settings = Settings()
+    if path := os.environ.get("LLM_API_KEY_FILE"):
+        settings.llm_api_key = Path(path).read_text().strip()
+        if not settings.llm_api_key:
+            raise RuntimeError("Missing model credential")
+    return settings

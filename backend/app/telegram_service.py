@@ -18,11 +18,13 @@ import httpx
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.active_sessions import trackers
 from app.config import get_settings
 from app.db import SessionLocal
 from app.detectors.moderation_manager import moderation_manager
 from app.session_budgets import BudgetExceeded
 from app.event_logging import Operation, bind_conversation, log_event, log_message
+from app.hermes_client import ToolLimitReached
 from app.hermes_client import (
     HermesUnavailableError,
     hermes_manager,
@@ -36,7 +38,6 @@ IMAGE_MIME_BY_SUFFIX = {
     ".jpeg": "image/jpeg",
     ".png": "image/png",
     ".webp": "image/webp",
-    ".gif": "image/gif",
 }
 
 
@@ -209,6 +210,9 @@ class TelegramService:
             with log_message("telegram", has_image=True) as operation:
                 await self._handle_photo(token, chat_id, photos, caption, operation)
             return
+        if message.get("animation") and chat_id:
+            await self._send(token, chat_id, "GIF не поддерживается. Пришлите фото.")
+            return
         if message.get("document") and chat_id:
             await self._send(
                 token, chat_id, "Пока поддерживаются только текст и изображения."
@@ -272,7 +276,9 @@ class TelegramService:
                 db.commit()
                 await self._send(token, chat_id, f"Агент временно недоступен: {exc}")
                 return
+            sid = str(session.id)
             db.commit()
+            trackers["telegram"].remove(sid)
         await self._send(token, chat_id, "Новый чат начат. Напишите вопрос.")
 
     async def _download_file(self, token: str, file_id: str) -> tuple[str, bytes] | None:
@@ -307,9 +313,9 @@ class TelegramService:
         file_path, content = downloaded
         filename = Path(file_path).name[:255]
         mime = IMAGE_MIME_BY_SUFFIX.get(Path(filename).suffix.lower(), "image/jpeg")
-        if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+        if filename.lower().endswith(".gif") or content.startswith((b"GIF87a", b"GIF89a")):
             operation.error_code = "unsupported_image_type"
-            await self._send(token, chat_id, "Не поддерживаемый тип изображения.")
+            await self._send(token, chat_id, "GIF не поддерживается. Пришлите фото.")
             return
         content_blocks = {
             "data": base64.b64encode(content).decode("ascii"),
@@ -336,6 +342,10 @@ class TelegramService:
             return
         app_session_id, hermes_session_id = session_ids
         decision = await moderation_manager.check("telegram", app_session_id, text)
+        if decision.action == "rate_limited":
+            operation.error_code = "rate_limited"
+            await self._send(token, chat_id, f"Слишком много сообщений. Повторите через {decision.retry_after} сек.")
+            return
         if decision.action == "terminate":
             operation.error_code = "session_terminated"
             await self._send(token, chat_id, "Чат закрыт за нарушения. Начните новый командой /new.")
@@ -348,6 +358,10 @@ class TelegramService:
                 prompt_text,
                 content_blocks=content_blocks,
             )
+        except ToolLimitReached as exc:
+            operation.error_code = "tool_limit"
+            await self._send(token, chat_id, decision.warning + str(exc))
+            return
         except BudgetExceeded as exc:
             operation.error_code = "token_budget_exceeded"
             await self._send(token, chat_id, decision.warning + str(exc))

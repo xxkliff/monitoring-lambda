@@ -1,5 +1,41 @@
 name: monitoring-lab
 services:
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address="]
+    restart: unless-stopped
+    volumes:
+      - ${ALERT_DIR:-.}/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alert_data:/alertmanager
+  receiver:
+    image: mai-agent-backend:latest
+    command: ["uvicorn", "receiver:app", "--host", "0.0.0.0", "--port", "8081"]
+    working_dir: /gateway
+    restart: unless-stopped
+    networks: [default, monitoring]
+    environment:
+      AI_INVESTIGATION_COOLDOWN: ${AI_INVESTIGATION_COOLDOWN:-300}
+      AUTO_INVESTIGATE: ${AUTO_INVESTIGATE:-0}
+    volumes:
+      - ./gateway:/gateway:ro
+      - incident_data:/data
+  holmes-proxy:
+    image: mai-agent-backend:latest
+    command: ["uvicorn", "holmes_proxy:app", "--host", "0.0.0.0", "--port", "8082", "--no-access-log"]
+    working_dir: /gateway
+    restart: unless-stopped
+    volumes:
+      - ./gateway:/gateway:ro
+    depends_on:
+      prometheus:
+        condition: service_started
+      grafana:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8082/healthz', timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
   holmes:
     image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/holmes@sha256:e17b24d30afb70d1808fd1c03a6c2520b6e91d3cabde25e88872ccedada5f7e2
     profiles: ["ai"]
@@ -18,46 +54,73 @@ services:
       - ./holmes:/opt/monitoring:ro
     entrypoint: ["python", "/opt/monitoring/start.py"]
     depends_on:
-      - prometheus
-      - grafana
+      holmes-proxy:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5050/healthz', timeout=5)"]
       interval: 30s
       timeout: 10s
       start_period: 90s
       retries: 3
-  prometheus:
-    image: prom/prometheus:latest
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
     networks:
       - default
-      - monitoring
+  prometheus:
+    image: prom/prometheus:latest
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=14d"
+      - "--storage.tsdb.retention.size=2GB"
+    networks:
+      - default
+      - scrape
     restart: unless-stopped
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${ALERT_DIR:-.}/detectors.rules.yml:/etc/prometheus/detectors.rules.yml:ro
       - prometheus_data:/prometheus
   grafana:
     networks:
       - default
       - monitoring
     image: grafana/grafana:latest
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
     restart: unless-stopped
     ports:
       - "127.0.0.1:3000:3000"
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/var/lib/mai-dashboards:ro
 volumes:
+  alert_data:
+  incident_data:
   prometheus_data:
   grafana_data:
 
 networks:
   default: {}
+  scrape:
+    external: true
+    name: mai-scrape
   monitoring:
     external: true
     name: monitoring

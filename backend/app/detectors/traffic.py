@@ -1,9 +1,5 @@
 """Collect HTTP traffic signals for overload detection."""
 
-# TODO: Считай входящие запросы к чату и ответы с кодами HTTP 5xx.
-# TODO: Исключи проверки работоспособности и запросы метрик.
-# TODO: Используй метки с ограниченным набором значений. Частоту запросов вычисляй в Prometheus.
-# TODO: Считай всплеск трафика признаком возможной перегрузки. Сам по себе он не подтверждает DDoS.
 
 from prometheus_client import Counter, Gauge, Histogram
 from time import monotonic
@@ -27,6 +23,7 @@ IN_PROGRESS = Gauge(
 DURATION = Histogram(
     "mai_http_request_duration_seconds",
     "HTTP request processing duration in seconds",
+    buckets=(*Histogram.DEFAULT_BUCKETS[:-1], 15, 20, 30, 45, 60, 90, 120, 180, 300, 600),
 )
 
 class TrafficMiddleware:

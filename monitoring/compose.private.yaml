@@ -1,0 +1,34 @@
+# Apply after compose.access.yaml. Keep only non-secret model configuration here.
+services:
+  holmes:
+    ports: !reset []
+    env_file: !reset []
+    environment:
+      MAI_MODEL: ${MAI_MODEL:-deepseek-v4.1-flash}
+      MAI_API_KEY_FILE: /run/secrets/mai_api_key
+      GRAFANA_API_KEY_FILE: /run/secrets/grafana_api_key
+    secrets: [mai_api_key, grafana_api_key]
+  alertmanager:
+    secrets: [receiver_token]
+  receiver:
+    environment:
+      RECEIVER_TOKEN_FILE: /run/secrets/receiver_token
+    secrets: [receiver_token]
+  prometheus:
+    ports: !reset []
+    secrets: [metrics_token]
+  grafana:
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_bootstrap
+    secrets: [grafana_bootstrap]
+secrets:
+  metrics_token:
+    file: ${HOME}/.config/mai-monitoring/secrets/metrics_token
+  receiver_token:
+    file: ${HOME}/.config/mai-monitoring/secrets/receiver_token
+  grafana_bootstrap:
+    file: ${HOME}/.config/mai-monitoring/secrets/grafana_bootstrap
+  mai_api_key:
+    file: ${HOME}/.config/mai-monitoring/secrets/mai_api_key
+  grafana_api_key:
+    file: ${HOME}/.config/mai-monitoring/secrets/grafana_api_key

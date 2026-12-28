@@ -1,11 +1,10 @@
 """Detect repeated tool calls during a single agent turn."""
 
-# TODO: Находи вызовы инструментов в событиях ACP. Пропускай воспроизведение истории при загрузке сессии.
-# TODO: Считай подряд идущие одинаковые вызовы, не сохраняя исходные аргументы.
-# TODO: Сбрасывай счётчик после завершения обработки каждого сообщения пользователя.
 
 import hashlib
 import json
+
+from app.performance import measure_detector
 
 
 class ToolLoopDetector:
@@ -16,6 +15,15 @@ class ToolLoopDetector:
         self.total_limit = total_limit
         self.reset()
 
+    @property
+    def stop_reason(self) -> str | None:
+        if self.repeat_count >= 7:
+            return "repeat"
+        if self.total_calls >= 30:
+            return "total"
+        return None
+
+    @measure_detector
     def check(self, tool_name: str, arguments: dict | None) -> bool:
         self.total_calls += 1
         if arguments is None:
