@@ -57,7 +57,8 @@ def test_message_bursts_and_http_metrics():
                 assert op.error_code == "rate_limited"
                 assert prompt.await_count == 40
                 assert [count(c) for c in channels] == [b + 1 for b in baseline]
-                report = await client.get("/metrics")
+                with patch.dict("os.environ", METRICS_TOKEN="x"*40):
+                    report = await client.get("/metrics", headers={"Authorization": "Bearer " + "x"*40})
                 assert report.status_code == 200
                 assert "mai_spam_events_total" in report.text and str(sid) not in report.text
                 assert REGISTRY.get_sample_value("mai_http_requests_total") == requests + 21

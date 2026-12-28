@@ -36,8 +36,10 @@ services:
       - ./holmes:/opt/monitoring:ro
     entrypoint: ["python", "/opt/monitoring/start.py"]
     depends_on:
-      - prometheus
-      - grafana
+      prometheus:
+        condition: service_started
+      grafana:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5050/healthz', timeout=5)"]
       interval: 30s
@@ -61,12 +63,16 @@ services:
       - default
       - monitoring
     image: grafana/grafana:latest
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
     restart: unless-stopped
     ports:
       - "127.0.0.1:3000:3000"
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana_data:/var/lib/grafana

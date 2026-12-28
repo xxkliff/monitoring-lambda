@@ -57,6 +57,15 @@ MAI_HOST = "api-ai.mai.ru"
 # main-model client and all auxiliary-client factories resolve to the same
 # class, regardless of lazy proxies or import timing. Hermes sources are
 # untouched; this is profile-layer runtime configuration.
+def _mai_origin(url):
+    try:
+        parsed = urlparse(str(url or ""))
+        return (parsed.scheme == "https" and parsed.hostname == "api-ai.mai.ru"
+                and parsed.port in (None, 443) and parsed.username is None)
+    except ValueError:
+        return False
+
+
 def _install_mai_auth_header_fix() -> None:
     try:
         import openai as _openai_mod
@@ -70,7 +79,7 @@ def _install_mai_auth_header_fix() -> None:
         base = kwargs.get("base_url")
         if base is None and len(args) > 1:
             base = args[1]
-        if "api-ai.mai.ru" not in str(base or ""):
+        if not _mai_origin(base):
             return False
         key = kwargs.get("api_key")
         if key is None and args:
@@ -127,11 +136,9 @@ def _install_mai_httpx_fix() -> None:
         return
 
     def _fix_request(request) -> None:
-        try:
-            url = str(getattr(request, "url", "") or "")
-        except Exception:
-            return
-        if "api-ai.mai.ru" not in url:
+        # A redirect creates a new request. Do not forward the relay credential.
+        request.headers.pop("x-api-key", None)
+        if not _mai_origin(request.url):
             return
         key = (
             os.environ.get("OPENAI_API_KEY", "")
@@ -142,21 +149,21 @@ def _install_mai_httpx_fix() -> None:
         request.headers.pop("Authorization", None)
         request.headers["x-api-key"] = key
 
-    _orig_send = _httpx_mod.Client.send
+    _orig_send = _httpx_mod.Client._send_single_request
 
     def _sync_send(self, request, *args, **kwargs):
         _fix_request(request)
         return _orig_send(self, request, *args, **kwargs)
 
-    _httpx_mod.Client.send = _sync_send
+    _httpx_mod.Client._send_single_request = _sync_send
 
-    _orig_asend = _httpx_mod.AsyncClient.send
+    _orig_asend = _httpx_mod.AsyncClient._send_single_request
 
     async def _async_send(self, request, *args, **kwargs):
         _fix_request(request)
         return await _orig_asend(self, request, *args, **kwargs)
 
-    _httpx_mod.AsyncClient.send = _async_send
+    _httpx_mod.AsyncClient._send_single_request = _async_send
     _httpx_mod._mai_httpx_patched = True
 
 
@@ -169,7 +176,7 @@ def _install_mai_acp_toolset_override() -> None:
     import toolsets
 
     preset = toolsets.TOOLSETS["hermes-acp"]
-    preset["tools"] = ["todo"]
+    preset["tools"] = []
     preset["includes"] = []
 
 

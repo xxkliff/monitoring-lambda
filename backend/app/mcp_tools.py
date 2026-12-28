@@ -15,6 +15,7 @@ None of the tools is bound to a user profile: there are no user accounts in
 the system, and the trusted-context header is not sent to the MCP server.
 """
 
+import os
 from contextlib import contextmanager
 from datetime import date
 
@@ -26,6 +27,8 @@ from app.db import FisSessionLocal, OwnSessionLocal
 from app.models import SyntheticEgeCandidate, SyntheticEgeResult
 
 mcp = FastMCP("MAI-Agent tools")
+# Unmounted by default. Synthetic registry exercises are opt-in only.
+synthetic = mcp if os.getenv("MAI_SYNTHETIC_DEMO") == "1" else FastMCP("Offline fixtures")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -109,7 +112,7 @@ def search_synthetic_candidates(db, full_name: str, date_of_birth: date) -> dict
     }
 
 
-@mcp.tool
+@synthetic.tool
 def search_synthetic_ege_results(full_name: str, date_of_birth: date) -> dict[str, object]:
     """Search the synthetic test EGE registry (imitation of ФИС ГИА) by full name and date of birth.
 
@@ -128,7 +131,7 @@ def search_synthetic_ege_results(full_name: str, date_of_birth: date) -> dict[st
         return jsonable_encoder(search_synthetic_candidates(db, full_name, date_of_birth))
 
 
-@mcp.tool
+@synthetic.tool
 def list_synthetic_ege_candidates(limit: int = 100, offset: int = 0) -> dict[str, object]:
     """List people from the synthetic ФИС ГИА registry (ordered by candidate_id).
 
@@ -164,7 +167,7 @@ def list_synthetic_ege_candidates(limit: int = 100, offset: int = 0) -> dict[str
         )
 
 
-@mcp.tool
+@synthetic.tool
 def get_synthetic_ege_results(candidate_id: str) -> dict[str, object]:
     """Get all valid ЕGE results of one synthetic ФИС ГИА candidate by id.
 
@@ -205,10 +208,6 @@ def get_synthetic_ege_results(candidate_id: str) -> dict[str, object]:
 # ─────────────────────────────────────────────────────────────────────────────
 # Only these tables and columns can appear in generated SELECT statements.
 _FIELDS = {
-    "applicants": "id full_name date_of_birth contact",
-    "ege_scores": "id applicant_id candidate_id subject year score",
-    "applications": "id applicant_id program_code program_name form status",
-    "ratings": "id program_code form year applicant_id place total_score",
     "knowledge_sources": "id title url",
     "knowledge_chunks": "id source_id ordinal content",
 }
@@ -222,10 +221,8 @@ _TABLES = {
 def read_admissions(
     dataset: str, filters: dict[str, str] | None = None, limit: int = 100, offset: int = 0
 ) -> dict[str, object]:
-    """Read applicants, ege_scores, applications, ratings, knowledge_sources or knowledge_chunks.
-
-    Use exact column/value filters, e.g. {"program_code": "01.03.02"}.
-    No SQL input. Results are ordered by id and limited to 500 rows.
+    """Read published knowledge_sources or knowledge_chunks using exact filters.
+    Results are ordered by id and limited to 500 rows. No applicant records or SQL.
     """
     source = _TABLES.get(dataset)
     if source is None:

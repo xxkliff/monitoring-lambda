@@ -7,6 +7,12 @@ services:
     restart: unless-stopped
     ports: !reset []
   backend:
+    secrets: [metrics_token, llm_api_key]
+    environment:
+      METRICS_TOKEN_FILE: /run/secrets/metrics_token
+      LLM_API_KEY_FILE: /run/secrets/llm_api_key
+      LLM_API_KEY: ""
+      OPENAI_API_KEY: ""
     restart: unless-stopped
     ports: !override ["127.0.0.1:8000:8000"]
   frontend:
@@ -14,3 +20,8 @@ services:
     ports: !override ["127.0.0.1:5173:80"]
   alloy:
     restart: unless-stopped
+secrets:
+  metrics_token:
+    file: ${HOME}/.config/mai-monitoring/secrets/metrics_token
+  llm_api_key:
+    file: ${HOME}/.config/mai-monitoring/secrets/llm_api_key

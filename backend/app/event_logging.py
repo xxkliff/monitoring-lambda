@@ -139,9 +139,44 @@ def bind_conversation(session_id: str) -> None:
         ).hexdigest()[:32]
 
 
+_CODES = {
+    "outcome": {"ok", "error"},
+    "tool_status": {"completed", "failed"},
+    "tool_kind": {"read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"},
+    "action": {"start", "restore"},
+    "stop_reason": {"end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"},
+    "budget_scope": _BUDGET_SCOPES,
+    "severity": set(_SEVERITY_LEVELS),
+    "detector": set(_INCIDENT_DETECTORS.values()),
+    "error_code": set(("api_error poll_error invalid_incident timeout internal_error http_error "
+                       "cancelled empty_reply hermes_unavailable image_too_large image_unavailable "
+                       "invalid_photo_update prompt_failed rate_limited session_terminated "
+                       "session_unavailable startup_failed token_budget_exceeded tool_limit "
+                       "tool_limit_forced tool_limit_cancelled tool_limit_finished unsupported_image_type").split()),
+}
+_EVENTS = set(_INCIDENT_DETECTORS) | {
+    "incident.validation_failed", "hermes.tool.started", "hermes.tool.finished",
+    "telegram.polling.disabled", "telegram.update.failed", "telegram.update.dropped",
+    "telegram.polling.failed",
+} | {f"{op}.{state}" for op in ("hermes.session", "hermes.prompt", "message")
+     for state in ("started", "finished")}
+
+
+def _safe_field(key, value):
+    if key in _CODES:
+        return isinstance(value, str) and value in _CODES[key]
+    if key == "incident_id":
+        return isinstance(value, str) and len(value) == 32 and all(c in "0123456789abcdef" for c in value)
+    if key in {"fallback", "has_image"}:
+        return isinstance(value, bool)
+    return type(value) in (int, float) and 0 <= value < float("inf")
+
+
 def log_event(event: str, level: int = logging.INFO, **fields: str | float | bool | None) -> None:
+    if event not in _EVENTS:
+        event = "unknown"
     event_fields = {
-        key: value for key, value in fields.items() if key in _EVENT_FIELDS and value is not None
+        key: value for key, value in fields.items() if key in _EVENT_FIELDS and _safe_field(key, value)
     }
     context = _message_context.get()
     if context is not None:

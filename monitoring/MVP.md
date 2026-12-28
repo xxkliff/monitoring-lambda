@@ -9,9 +9,8 @@
 
 Из корня подготовленного проекта выполните `bash monitoring/start-mvp.sh`,
 затем `bash monitoring/access/login.sh`. Если стенд работает, достаточно второй команды.
-Для локального стенда скрипт использует параметры Compose и подхватывает недостающие
-ключи модели и Grafana из одноимённых существующих контейнеров. После их удаления
-потребуется заново предоставить ключи. Не удаляйте тома с данными. Прямые команды
+Ключи читаются из ~/.config/mai-monitoring/secrets. Скрипт не извлекает их
+из работающих контейнеров. Не удаляйте тома с данными. Прямые команды
 Compose без private-файлов могут снова открыть порты.
 
 ## Чат с HolmesGPT
@@ -31,12 +30,17 @@ Access API проверяет подпись JWT и роль. Один сотр�
 
 ## Чистая установка
 
-Подготовьте .env по .env.example и задайте пароль Postgres и ключ модели.
+Подготовьте .env по .env.example и задайте уникальный длинный URL-безопасный POSTGRES_PASSWORD.
+Пример ниже использует один ключ API МАИ для обеих моделей.
 Не перезаписывайте существующие настройки. Сборка backend создаёт локальный
 образ mai-agent-backend:latest для сервисов мониторинга. Если имя проекта
 переопределено, укажите для этих сервисов фактическое имя образа.
 
 ```bash
+read -rsp 'API МАИ: ' LLM_API_KEY; echo
+export LLM_API_KEY MAI_API_KEY="$LLM_API_KEY"
+python3 monitoring/runtime.py --bootstrap
+unset LLM_API_KEY MAI_API_KEY
 docker network inspect monitoring >/dev/null 2>&1 || docker network create monitoring
 docker compose -f docker-compose.yml -f compose.logs.yml -f compose.private.yaml up -d --build
 bash monitoring/access/keycloak/start.sh
@@ -45,8 +49,9 @@ python3 monitoring/access/keycloak/grafana.py
 python3 -m venv ~/.local/share/mai-monitoring/venv
 ~/.local/share/mai-monitoring/venv/bin/python -m pip install 'httpx>=0.28,<1'
 cd monitoring
-docker compose -f compose.yaml -f compose.access.yaml -f compose.private.yaml up -d alertmanager receiver prometheus grafana access-api
-# Подготовьте .env.holmes по README.md, после готовности Grafana выполните
+docker compose -f compose.yaml -f compose.access.yaml -f compose.private.yaml up -d --wait alertmanager receiver prometheus grafana access-api
+# Введите пароль администратора Grafana. Только для нового тома он хранится
+# в ~/.config/mai-monitoring/secrets/grafana_bootstrap
 python3 holmes/setup_grafana.py
 cd ..
 bash monitoring/start-mvp.sh
@@ -67,7 +72,7 @@ issuer должен быть http://localhost:8080/realms/mai-monitoring.
 После изменения прав обновите сеанс. Выход через 0. Старый скрипт
 monitoring.sh с группами Linux остаётся отдельным прототипом.
 Viewer получает состояние и алерты, analyst и admin также получают отчёты.
-Записи доступа смотрите в логах access-api. Пункт 3 открывает Grafana в системном браузере через Keycloak SSO. Для входа нужен email в профиле. Роли analyst и viewer получают Viewer, admin получает Admin организации. Секрет клиента хранится вне репозитория в ~/.config/mai-monitoring/grafana.env. После входа выход через 0, Esc или Ctrl+C завершает сеанс Keycloak и открывает http://localhost:3000/logout в системном браузере. Это закрывает текущую сессию Grafana в этом профиле, даже если там открыт другой аккаунт. Для других профилей или устройств выполните выход отдельно. При аварийном завершении процесса выход не гарантирован.
+Записи доступа смотрите в логах access-api. Пункт 3 открывает Grafana в системном браузере через Keycloak SSO. Для входа нужен email в профиле. Роли analyst и viewer получают Viewer, admin получает Admin организации. Секрет клиента хранится вне репозитория в ~/.config/mai-monitoring/secrets/grafana_oidc. После входа выход через 0, Esc или Ctrl+C завершает сеанс Keycloak и открывает http://localhost:3000/logout в системном браузере. Это закрывает текущую сессию Grafana в этом профиле, даже если там открыт другой аккаунт. Для других профилей или устройств выполните выход отдельно. При аварийном завершении процесса выход не гарантирован.
 
 Дашборды на http://localhost:3000 в папке MAI показывают обзор, состояние
 защиты и журнал. Для журнала нужен подключённый Loki. Активные алерты доступны в пункте 2. Пустой журнал возможен до
@@ -82,7 +87,7 @@ SQLite в томе incident_data хранит состояние и резуль
 с тем же fingerprint и startsAt не создаёт второго расследования. События
 Loki агрегируются за последние десять минут. При недоступности источника
 возвращается null. По умолчанию сохраняются только счётчики (metrics_only).
-Для запуска Holmes подготовьте .env.holmes по инструкции README.md. После
+После
 проверки разрешённых данных включите автоматические вызовы из monitoring.
 
 ```bash

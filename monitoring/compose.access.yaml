@@ -11,9 +11,9 @@ services:
       - incident_data:/data:ro
   grafana:
     networks: [identity]
-    env_file:
-      - ${HOME}/.config/mai-monitoring/grafana.env
+    secrets: [grafana_oidc]
     environment:
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET__FILE: /run/secrets/grafana_oidc
       GF_SERVER_ROOT_URL: http://localhost:3000
       GF_AUTH_SIGNOUT_REDIRECT_URL: "http://localhost:3000/login?disableAutoLogin=true"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
@@ -36,3 +36,6 @@ networks:
   identity:
     external: true
     name: mai-keycloak_default
+secrets:
+  grafana_oidc:
+    file: ${HOME}/.config/mai-monitoring/secrets/grafana_oidc

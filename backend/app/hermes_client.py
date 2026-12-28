@@ -14,6 +14,8 @@ import asyncio
 import logging
 import os
 import shlex
+import sys
+from app.service_auth import MCP_TOKEN
 from contextlib import asynccontextmanager, suppress
 from contextvars import Context, copy_context
 from dataclasses import dataclass, field
@@ -289,6 +291,10 @@ class HermesClientManager:
             command = shlex.split(settings.hermes_command)
         except ValueError as exc:
             raise HermesUnavailableError("Invalid HERMES_COMMAND") from exc
+        if command == ["hermes-acp"]:
+            command = [sys.executable, "-m", "app.restricted_acp"]
+        elif command:
+            raise HermesUnavailableError("Only the restricted Hermes ACP launcher is supported")
         if not command:
             raise HermesUnavailableError("HERMES_COMMAND is empty")
         cwd = Path(settings.hermes_cwd).resolve()
@@ -304,11 +310,12 @@ class HermesClientManager:
                 stderr=asyncio.subprocess.DEVNULL,
                 # ACP JSON lines can include long tool results and image data.
                 limit=50 * 1024 * 1024,
-                env={key: value for key, value in os.environ.items() if key in {
+                env={"OPENAI_API_KEY": settings.llm_api_key or os.getenv("OPENAI_API_KEY", ""),
+                     **{key: value for key, value in os.environ.items() if key in {
                     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT",
                     "HERMES_HOME", "HERMES_MODEL", "HERMES_BASE_URL", "HERMES_REASONING_EFFORT",
-                    "OPENAI_API_KEY", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "TIRITH_ENABLED",
-                }},
+                    "MAI_SYNTHETIC_DEMO", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "TIRITH_ENABLED",
+                }}},
             )
         except OSError as exc:
             raise HermesUnavailableError("Unable to start Hermes ACP") from exc
@@ -339,8 +346,8 @@ class HermesClientManager:
             # MCP/SQL data sources are not bound to profiles.
             mcp_server = HttpMcpServer(
                 name="mai-agent",
-                url=settings.mcp_public_url,
-                headers=[],
+                url="http://127.0.0.1:8000/mcp",
+                headers=[{"name": "Authorization", "value": "Bearer " + MCP_TOKEN}],
                 type="http",
             )
             if hermes_session_id is None:

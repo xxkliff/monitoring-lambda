@@ -10,6 +10,8 @@ from time import monotonic
 
 import httpx
 
+from app.config import get_settings
+
 DICTIONARIES = Path(__file__).with_name("dictionaries")
 WORD = re.compile(r"\w+")
 RUSSIAN = re.compile("[а-яё]{3,32}")
@@ -102,7 +104,7 @@ class ProfanityDetector:
 
 async def ask_mai(words: list[str], record_tokens) -> list[int]:
     base = os.getenv("HERMES_BASE_URL", "").rstrip("/")
-    key = os.getenv("OPENAI_API_KEY")
+    key = get_settings().llm_api_key or os.getenv("OPENAI_API_KEY")
     if base != "https://api-ai.mai.ru/v1" or not key:
         raise ValueError("MAI API is not configured")
     instructions = (

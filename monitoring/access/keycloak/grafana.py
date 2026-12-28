@@ -40,7 +40,15 @@ item = existing[0]
 if item['redirectUris'] != client['redirectUris'] or item['publicClient']:
     raise SystemExit('Unexpected Grafana client settings')
 secret = fetch(url + '/' + item['id'] + '/client-secret')['value']
-path = config / 'grafana.env'
-path.write_text('GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET=' + secret + '\n')
-path.chmod(0o600)
-print('Grafana client ready')
+# Mounted independently into Grafana. Its UID differs from the WSL owner.
+folder = config / "secrets"
+folder.mkdir(mode=0o700, exist_ok=True)
+folder.chmod(0o700)
+path = folder / "grafana_oidc"
+if not path.exists() or path.read_text() != secret:
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile(mode="w", dir=folder, delete=False) as temp:
+        temp.write(secret)
+    Path(temp.name).replace(path)
+path.chmod(0o444)
+print("Grafana client ready")

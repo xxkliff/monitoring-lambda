@@ -12,7 +12,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -30,8 +29,8 @@ _IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
 class SessionCreate(BaseModel):
-    source: str = Field(default="web", pattern="^(web|telegram)$")
-    external_id: str | None = Field(default=None, max_length=64)
+    source: str = Field(default="web", pattern="^web$")
+    external_id: None = None
 
 
 class ImagePayload(BaseModel):
@@ -46,7 +45,7 @@ class MessageCreate(BaseModel):
 
 def _session_or_404(db: Session, session_id: UUID) -> AgentSession:
     session = db.get(AgentSession, session_id)
-    if session is None:
+    if session is None or session.source != "web":
         raise HTTPException(status_code=404, detail="Session not found")
     return session
 
@@ -65,17 +64,8 @@ def _session_dict(session: AgentSession) -> dict[str, object]:
 async def create_session(
     payload: SessionCreate, db: Session = Depends(get_db)
 ) -> dict[str, object]:
-    if payload.source == "telegram" and payload.external_id:
-        # Telegram chat id maps to exactly one session.
-        existing = db.scalar(
-            select(AgentSession).where(
-                AgentSession.source == "telegram",
-                AgentSession.external_id == payload.external_id,
-            )
-        )
-        if existing is not None:
-            return _session_dict(existing)
-    session = AgentSession(source=payload.source, external_id=payload.external_id)
+    # Telegram binds its own sessions internally. Browser requests cannot select a chat.
+    session = AgentSession(source="web")
     db.add(session)
     db.commit()
     db.refresh(session)
@@ -84,7 +74,7 @@ async def create_session(
     except HermesUnavailableError as exc:
         db.delete(session)
         db.commit()
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail="Hermes unavailable") from exc
     db.commit()
     return _session_dict(session)
 
@@ -104,7 +94,7 @@ async def list_messages(
     try:
         return await hermes_manager.history(str(session.id), session.hermes_session_id)
     except HermesUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail="Hermes unavailable") from exc
 
 
 @router.post("/sessions/{session_id}/messages")
@@ -159,7 +149,7 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
     except BudgetExceeded as exc:
         raise HTTPException(status_code=429, detail=decision.warning + str(exc)) from exc
     except HermesUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=decision.warning + str(exc)) from exc
+        raise HTTPException(status_code=503, detail=decision.warning + "Hermes unavailable") from exc
     if used_hermes_session_id and used_hermes_session_id != session.hermes_session_id:
         # Stale session after a restart: the manager fell back to a fresh
         # Hermes session — persist it for the next message.

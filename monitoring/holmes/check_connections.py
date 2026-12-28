@@ -2,6 +2,10 @@
 import json
 import os
 import urllib.request
+from start import load_credentials, check_policy
+
+load_credentials()
+check_policy()
 
 
 def get(url, headers=None):
@@ -24,5 +28,6 @@ info = get("http://localhost:5050/api/info?detail=full")
 active = [t for t in info["toolsets"] if t["status"].lower() == "enabled"]
 names = {t["name"] for t in active}
 assert names == {"prometheus/metrics", "grafana/dashboards"}, f"Unexpected active toolsets: {names}"
+assert {t["name"]:t["tool_count"] for t in active} == {"prometheus/metrics":8, "grafana/dashboards":4}
 print("Active Holmes integrations:", ", ".join(sorted(names)))
 print("Holmes HTTP: OK. No model request was made.")

@@ -50,5 +50,4 @@ auxiliary:
 
 # Data access is exclusively through the backend session MCP tools.
 platform_toolsets:
-  acp:
-    - todo
+  acp: []

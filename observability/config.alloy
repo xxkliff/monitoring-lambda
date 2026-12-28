@@ -98,9 +98,19 @@ loki.process "access" {
   stage.static_labels {
     values = { service = "mai-access-api" }
   }
+  stage.json {
+    drop_malformed = true
+    expressions = { event = "" }
+  }
+  stage.labels {
+    values = { event = "" }
+  }
   stage.match {
-    selector = `{service="mai-access-api"} != "access"`
+    selector = `{service="mai-access-api", event!="access"}`
     action = "drop"
+  }
+  stage.label_keep {
+    values = ["service"]
   }
   forward_to = [loki.write.monitoring.receiver]
 }

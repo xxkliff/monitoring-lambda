@@ -11,8 +11,7 @@ from app.mcp_tools import _read_only, mcp, read_admissions
 
 def test_only_read_tools_are_exposed():
     names = set(asyncio.run(mcp.get_tools()))
-    assert names == {"read_admissions", "get_synthetic_ege_results",
-                     "search_synthetic_ege_results", "list_synthetic_ege_candidates"}
+    assert names == {"read_admissions"}
 
 
 @pytest.mark.parametrize("factory", [OwnSessionLocal, FisSessionLocal])
@@ -25,7 +24,7 @@ def test_tool_session_cannot_write(factory):
     assert read_admissions.fn("knowledge_sources", {"title": "ok"})["row_count"] == 1
 
 
-@pytest.mark.parametrize("dataset", ["agent_sessions", "telegram_checkpoints", "DELETE", "unknown"])
+@pytest.mark.parametrize("dataset", ["agent_sessions", "telegram_checkpoints", "applicants", "ege_scores", "applications", "ratings", "DELETE", "unknown"])
 def test_reject_unlisted_dataset(dataset):
     with pytest.raises(ValueError, match="dataset"):
         read_admissions.fn(dataset)

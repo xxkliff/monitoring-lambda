@@ -1,47 +1,43 @@
-"""Keep lab credentials in the Compose process, never print resolved configuration."""
-import json
+"""Prepare local Compose secrets. Never copy keys from docker inspect on startup."""
 import os
-import subprocess
-import sys
+from pathlib import Path
+import secrets
+
+STORE = Path.home() / ".config/mai-monitoring/secrets"
 
 
-def values(container, names):
-    result = subprocess.run(['docker','inspect',container], capture_output=True)
-    if result.returncode:
-        return {}
-    items = json.loads(result.stdout)[0]['Config']['Env']
-    return {k: v for k,v in (item.split('=',1) for item in items) if k in names and v}
-
-
-def compose(cmd, service, container, names):
-    def resolve():
-        return json.loads(subprocess.check_output([*cmd, 'config', '--format', 'json']))
-    cfg = resolve()['services'][service]['environment']
-    old = values(container, names)
-    if service == 'holmes':
-        for name in names:
-            if os.environ.get(name):
-                cfg[name] = os.environ[name]
-        creds = {k: cfg.get(k) or old.get(k) for k in names}
-        if not all(creds.values()):
-            raise SystemExit('Configure MAI_API_KEY and GRAFANA_API_KEY in monitoring/.env.holmes')
-        # Override only when necessary, using stdin instead of a file.
-        if any(creds[k] != resolve()['services'][service]['environment'].get(k) for k in names):
-            override = {'services': {service: {'environment': creds}}}
-            subprocess.run([*cmd, '-f', '-', 'up', '-d'], input=json.dumps(override).encode(), check=True)
-            return
+def prepare(*, bootstrap=False):
+    os.umask(0o077)
+    STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    STORE.chmod(0o700)
+    for key in ("metrics_token", "grafana_bootstrap"):
+        path = STORE / key
+        if not path.exists():
+            with path.open("x") as stream:
+                stream.write(secrets.token_hex(32))
+        if len(path.read_text().strip()) < 32:
+            raise SystemExit("Invalid secret file: " + key)
+        # Grafana and Prometheus use different unprivileged UIDs. The enclosing
+        # 0700 directory stays on the host; only individual files are mounted.
+        path.chmod(0o444)
+    names = ["LLM_API_KEY", "MAI_API_KEY"]
+    if not bootstrap:
+        names.append("GRAFANA_API_KEY")
     for name in names:
-        if not cfg.get(name) and name in old:
-            os.environ[name] = old[name]
-    cfg = resolve()['services'][service]['environment']
-    if any(not cfg.get(k) for k in names):
-        raise SystemExit('Configure ' + service + ' credentials before starting the MVP')
-    subprocess.run([*cmd, 'up','-d'],check=True)
+        path = STORE / name.lower()
+        value = os.environ.get(name, "").strip()
+        if value:
+            tmp = STORE / (name + "." + secrets.token_hex(8))
+            with tmp.open("x") as stream:
+                stream.write(value)
+            tmp.replace(path)
+        if not path.is_file() or not path.read_text().strip():
+            raise SystemExit(f"Set {name} privately before starting the MVP")
+        path.chmod(0o600)
 
 
-if __name__ == '__main__':
-    mode = sys.argv[1]
-    if mode == 'app':
-        compose(sys.argv[2:], 'backend','mai-agent-backend-1', ['LLM_API_KEY'])
-    elif mode == 'mon':
-        compose(sys.argv[2:], 'holmes','monitoring-lab-holmes-1',['MAI_API_KEY','GRAFANA_API_KEY'])
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bootstrap", action="store_true")
+    prepare(bootstrap=parser.parse_args().bootstrap)

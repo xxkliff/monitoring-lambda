@@ -111,16 +111,10 @@ def test_delete_session(client, monkeypatch):
     assert state["closed"] == [session_id]
 
 
-def test_telegram_chat_maps_to_single_session(client, monkeypatch):
+def test_browser_cannot_bind_telegram_sessions(client, monkeypatch):
     _mock_hermes(monkeypatch)
-    first = client.post(
-        "/chat/sessions", json={"source": "telegram", "external_id": "42"}
-    ).json()
-    second = client.post(
-        "/chat/sessions", json={"source": "telegram", "external_id": "42"}
-    ).json()
-    assert first["id"] == second["id"]
-    assert first["source"] == "telegram"
+    assert client.post("/chat/sessions", json={"source": "telegram", "external_id": "42"}).status_code == 422
+    assert client.post("/chat/sessions", json={"external_id": "42"}).status_code == 422
 
 
 def test_two_sessions_are_isolated(client, monkeypatch):

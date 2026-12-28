@@ -1,5 +1,6 @@
 """Local console API. A verified Keycloak access token is required for every operation."""
 import json
+from hashlib import sha256
 import sqlite3
 from contextlib import closing
 from urllib.request import urlopen
@@ -39,7 +40,7 @@ def read(action: str, request: Request):
              "result": "denied"}
     try:
         sub, role = identity(request.headers.get("authorization", ""))
-        audit.update(subject=sub, role=role)
+        audit.update(subject=sha256(sub.encode()).hexdigest()[:24], role=role)
         if action == "me":
             data = {"role": role}
         elif action == "alerts":
@@ -77,7 +78,7 @@ async def chat_request(request: Request):
     audit = {"event": "access", "action": "chat", "result": "denied"}
     try:
         sub, role = identity(request.headers.get("authorization", ""))
-        audit.update(subject=sub, role=role)
+        audit.update(subject=sha256(sub.encode()).hexdigest()[:24], role=role)
         if role not in ("analyst", "admin"):
             raise HTTPException(403, "Analyst role required")
         raw = bytearray()

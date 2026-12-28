@@ -30,7 +30,7 @@ class Base(DeclarativeBase):
 
 settings = get_settings()
 database_url = settings.database_url
-engine_options = {"pool_pre_ping": True}
+engine_options = {"pool_pre_ping": True, "hide_parameters": True}
 if database_url.startswith("sqlite"):
     engine_options["connect_args"] = {"check_same_thread": False}
 

@@ -1,4 +1,6 @@
 from functools import lru_cache
+import os
+from pathlib import Path
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,7 +23,6 @@ class Settings(BaseSettings):
     token_window_seconds: int = Field(default=60, ge=1)
     hermes_max_processes: int = Field(default=8, ge=1)
     hermes_idle_timeout_seconds: int = Field(default=900, ge=1)
-    mcp_public_url: str = "http://localhost:8000/mcp"
     llm_base_url: str | None = Field(
         default=None, validation_alias=AliasChoices("LLM_BASE_URL", "QWEN_BASE_URL")
     )
@@ -57,4 +58,9 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    settings = Settings()
+    if path := os.environ.get("LLM_API_KEY_FILE"):
+        settings.llm_api_key = Path(path).read_text().strip()
+        if not settings.llm_api_key:
+            raise RuntimeError("Missing model credential")
+    return settings
