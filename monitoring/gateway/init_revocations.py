@@ -1,8 +1,9 @@
 """Initialize only once. A lost revocation file must not silently reactivate tokens."""
 import json
+import os
 from pathlib import Path
 
-path = Path("/data/revoked_subjects.json")
+path = Path(os.getenv("REVOKED_SUBJECTS_FILE", "/revocations/revoked_subjects.json"))
 marker = path.with_suffix(".initialized")
 if not marker.exists() and not path.exists():
     with path.open("x") as stream:

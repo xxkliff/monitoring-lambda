@@ -74,6 +74,31 @@ class HolmesProxyPolicyTests(unittest.TestCase):
             with self.subTest(method=method, path=path), self.assertRaises(HTTPException):
                 holmes_proxy.validate_grafana_path(path, method)
 
+    def test_prometheus_requires_token_and_bounds_query_range(self):
+        try:
+            import holmes_proxy
+            from fastapi import HTTPException
+            from fastapi.testclient import TestClient
+            from unittest.mock import patch
+        except ImportError:
+            self.skipTest("fastapi/httpx not installed in local test environment")
+
+        token = "p" * 32
+        with patch.object(holmes_proxy.Path, "read_text", return_value=token):
+            client = TestClient(holmes_proxy.app)
+            # Missing token must return 401 on /prometheus/*
+            r = client.get("/prometheus/api/v1/query", params={"query": "up"})
+            self.assertEqual(r.status_code, 401)
+
+        holmes_proxy.validate_query_range({"start": "1700000000", "end": "1700003600", "step": "30s"})
+        for bad in (
+            {"start": "1700000000", "end": "1700200000", "step": "60s"},  # > 24h
+            {"start": "1700000000", "end": "1700003600", "step": "5s"},   # < 15s
+            {"start": "1700003600", "end": "1700000000", "step": "30s"},  # negative span
+        ):
+            with self.subTest(bad=bad), self.assertRaises(HTTPException):
+                holmes_proxy.validate_query_range(bad)
+
 
 class AutoInvestigationCapTests(unittest.TestCase):
     def test_hourly_cap(self):

@@ -57,6 +57,20 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(self.client.post("/chat",headers=h,json=data).status_code,429)
             self.assertEqual(model.call_count,5)
 
+    def test_cross_turn_split_secret_blocked_by_dlp(self):
+        h = self.headers()
+        response = httpx.Response(200, json={"analysis": "OK"}, request=httpx.Request("POST", "http://test"))
+        with patch.object(httpx.AsyncClient, "post", return_value=response):
+            first = self.client.post("/chat", headers=h, json={"question": "sk-12345678"})
+            self.assertEqual(first.status_code, 200)
+            cid = first.json()["conversation"]
+            second = self.client.post(
+                "/chat",
+                headers=h,
+                json={"question": "90abcdef12345678", "conversation": cid},
+            )
+            self.assertEqual(second.status_code, 400)
+
     @unittest.skipUnless(os.getenv("LIVE_HOLMES") == "1", "uses model API")
     def test_grafana(self):
         r = self.client.post("/chat",headers=self.headers(),json={

@@ -50,7 +50,13 @@
   * В `mai-monitoring-realm.json` включены Brute Force Protection (5 попыток), парольная политика
     (от 12 символов), короткий TTL access-токена (300 с) и аудит событий входа/администрирования
     (`eventsEnabled`, `adminEventsEnabled`).
-  * В Grafana при SSO отключена локальная форма входа (`GF_AUTH_DISABLE_LOGIN_FORM=true`).
-  * В `access-api` поддержан мгновенный отзыв токенов через `REVOKED_SUBJECTS_FILE` и закрыт аудит
-    для `DELETE /chat/{cid}`.
+  * В Grafana при SSO отключена локальная форма входа (`GF_AUTH_DISABLE_LOGIN_FORM=true`), а после
+    первичного бутстрапа `setup_grafana.py` рекомендуется задать `GF_AUTH_BASIC_ENABLED=false`.
+  * В `access-api` поддержан мгновенный отзыв токенов через изолированный том `revocation_data`
+    (`/revocations/revoked_subjects.json`, недоступный для `receiver`) и закрыт аудит для `DELETE /chat/{cid}`.
+  * Контейнеры `holmes-proxy`, `receiver`, `access-api` и `cadvisor` запускаются с `cap_drop: [ALL]`
+    и `no-new-privileges:true`; у `cadvisor` убраны монтирования `/:/rootfs:ro` и `/var/lib/docker:ro`.
+  * Прокси `holmes-proxy` требует `holmes_proxy_token` на всех маршрутах (`/prometheus/*`, `/grafana/*`, `/loki/*`),
+    ограничивает `query_range` (<= 24 ч, `step >= 15s`), фильтрует поля `/api/v1/alerts`, а `chat.py` проверяет
+    склейку последних реплик в DLP.
   * События Keycloak (`mai-keycloak`) и `access-api` (`mai-access-api`) доставляются через Alloy в Loki.

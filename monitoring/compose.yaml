@@ -12,6 +12,8 @@ services:
     command: ["uvicorn", "receiver:app", "--host", "0.0.0.0", "--port", "8081"]
     working_dir: /gateway
     restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     networks: [default, monitoring]
     environment:
       AI_INVESTIGATION_COOLDOWN: ${AI_INVESTIGATION_COOLDOWN:-300}
@@ -24,6 +26,8 @@ services:
     command: ["uvicorn", "holmes_proxy:app", "--host", "0.0.0.0", "--port", "8082", "--no-access-log"]
     working_dir: /gateway
     restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - ./gateway:/gateway:ro
     depends_on:
@@ -66,6 +70,8 @@ services:
     image: gcr.io/cadvisor/cadvisor:v0.49.1
     restart: unless-stopped
     read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - /sys:/sys:ro
     cgroup: host
@@ -111,6 +117,7 @@ services:
 volumes:
   alert_data:
   incident_data:
+  revocation_data:
   prometheus_data:
   grafana_data:
 
