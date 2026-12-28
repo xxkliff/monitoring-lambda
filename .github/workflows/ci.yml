@@ -1,0 +1,155 @@
+name: CI
+
+on:
+  push:
+    branches: ["master", "main", "feat/*", "fix/*"]
+  pull_request:
+    branches: ["master", "main"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Python Unit & Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "./backend[test]" cryptography PyYAML
+
+      - name: Run backend tests
+        working-directory: backend
+        run: python -m pytest ../tests -q
+
+      - name: Run monitoring gateway and security tests
+        env:
+          PYTHONPATH: monitoring/gateway
+        run: |
+          python -m pytest \
+            monitoring/gateway/test_gateway.py \
+            monitoring/gateway/test_chat.py \
+            monitoring/gateway/test_holmes_security.py \
+            monitoring/gateway/test_admin_security.py -v
+
+      - name: Run access console and revocation tests
+        run: |
+          PYTHONPATH=monitoring/access/client python -m pytest monitoring/access/client -v
+          PYTHONPATH=monitoring/access python -m pytest monitoring/access/test_revoke.py -v
+
+      - name: Run alert configuration tests
+        env:
+          PYTHONPATH: monitoring/alerts
+        run: python -m pytest monitoring/alerts/test_configure.py -v
+
+      - name: Run mock LLM tests
+        env:
+          PYTHONPATH: scripts/loadtest
+        run: python -m pytest scripts/loadtest/test_mock_llm.py -v
+
+  prometheus-and-alerts:
+    name: Prometheus, Alertmanager & Config Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Prometheus alert rules
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/monitoring:/config:ro" \
+            --entrypoint /bin/promtool prom/prometheus:latest \
+            check rules /config/detectors.rules.yml
+
+      - name: Run promtool unit tests
+        run: |
+          for f in alerts.test.yml detectors.test.yml performance.test.yml resources.test.yml; do
+            echo "=== Testing $f ==="
+            docker run --rm --network none \
+              -v "$PWD/monitoring:/config:ro" \
+              --entrypoint /bin/promtool prom/prometheus:latest \
+              test rules "/config/$f"
+          done
+
+      - name: Check Alertmanager configuration
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/monitoring:/config:ro" \
+            -v /dev/null:/run/secrets/receiver_token:ro \
+            --entrypoint /bin/amtool prom/alertmanager:v0.28.1 \
+            check-config /config/alertmanager.yml
+
+      - name: Validate JSON dashboards, Keycloak realm and Loki config
+        run: |
+          python3 -c "
+          import json, pathlib, yaml
+          for p in [
+              'monitoring/dashboards/mai-overview.json',
+              'monitoring/dashboards/mai-security.json',
+              'monitoring/dashboards/mai-incidents.json',
+              'monitoring/access/keycloak/mai-monitoring-realm.json',
+          ]:
+              json.loads(pathlib.Path(p).read_text(encoding='utf-8'))
+          for p in [
+              'monitoring/prometheus.yml',
+              'observability/loki-config.yaml',
+          ]:
+              yaml.safe_load(pathlib.Path(p).read_text(encoding='utf-8'))
+          print('Config validation passed')
+          "
+
+  frontend-build:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install and build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+  compose-and-secrets:
+    name: Compose Syntax & Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configurations
+        env:
+          POSTGRES_PASSWORD: ci_placeholder_password
+          COMPOSE_PROJECT_NAME: mai_ci
+        run: |
+          docker compose -f docker-compose.yml -f compose.logs.yml config -q
+          docker compose -f monitoring/compose.yaml -f monitoring/compose.access.yaml config -q
+
+      - name: Scan working tree for leaked secrets
+        run: |
+          docker run --rm \
+            -v "$PWD:/repo:ro" \
+            zricethezav/gitleaks:latest \
+            detect --source=/repo --no-git --redact
