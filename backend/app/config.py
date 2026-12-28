@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     token_window_seconds: int = Field(default=60, ge=1)
     hermes_max_processes: int = Field(default=8, ge=1)
     hermes_idle_timeout_seconds: int = Field(default=900, ge=1)
+    db_pool_size: int = Field(default=20, ge=1)
+    db_max_overflow: int = Field(default=20, ge=0)
+    db_pool_timeout: int = Field(default=10, ge=1)
+    db_pool_recycle: int = Field(default=1800, ge=60)
     llm_base_url: str | None = Field(
         default=None, validation_alias=AliasChoices("LLM_BASE_URL", "QWEN_BASE_URL")
     )

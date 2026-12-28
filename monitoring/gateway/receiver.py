@@ -48,6 +48,19 @@ def connect():
     return sqlite3.connect(DB, timeout=5)
 
 
+def prune_incidents(db: sqlite3.Connection, now_ts: int | None = None) -> int:
+    retention_days = max(1, int(os.getenv("INCIDENT_RETENTION_DAYS", "30")))
+    max_rows = max(100, int(os.getenv("INCIDENT_MAX_ROWS", "10000")))
+    cutoff = (int(time.time()) if now_ts is None else now_ts) - retention_days * 86400
+    cur = db.execute("DELETE FROM incidents WHERE created < ?", (cutoff,))
+    removed = cur.rowcount
+    cur2 = db.execute(
+        "DELETE FROM incidents WHERE id NOT IN (SELECT id FROM incidents ORDER BY created DESC LIMIT ?)",
+        (max_rows,),
+    )
+    return removed + cur2.rowcount
+
+
 @app.on_event("startup")
 def start():
     with closing(connect()) as db, db:
@@ -55,6 +68,7 @@ def start():
           id TEXT PRIMARY KEY, created INTEGER, name TEXT, status TEXT,
           state TEXT, summary TEXT DEFAULT '')""")
         db.execute("UPDATE incidents SET state='interrupted' WHERE state='running'")
+        prune_incidents(db)
     threading.Thread(target=worker, daemon=True).start()
 
 
@@ -132,9 +146,14 @@ def can_investigate(history: deque[float], now: float, max_per_hour: int) -> boo
 
 def worker():
     next_ai = 0.0
+    next_prune = time.monotonic() + 3600.0
     ai_history: deque[float] = deque()
     while True:
         time.sleep(2)
+        if time.monotonic() >= next_prune:
+            next_prune = time.monotonic() + 3600.0
+            with closing(connect()) as db, db:
+                prune_incidents(db)
         with closing(connect()) as db, db:
             row = db.execute("SELECT id,name FROM incidents WHERE state='pending' AND status='firing' ORDER BY created LIMIT 1").fetchone()
             if not row:

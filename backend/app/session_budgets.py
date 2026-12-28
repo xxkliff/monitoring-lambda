@@ -22,7 +22,10 @@ class BudgetExceeded(Exception):
 
 
 class SessionBudgets:
-    def __init__(self):
+    def __init__(self, max_sessions: int = 10_000):
+        if type(max_sessions) is not int or max_sessions < 1:
+            raise ValueError("max_sessions must be a positive integer")
+        self.max_sessions = max_sessions
         # По времени последнего списания. Сохраняем только непустые окна.
         self.windows: OrderedDict[tuple[UUID, int], TokenBudgetDetector] = OrderedDict()
 
@@ -83,6 +86,8 @@ class SessionBudgets:
         key = (sid, epoch)
         self.windows[key] = budget
         self.windows.move_to_end(key)
+        while len(self.windows) > self.max_sessions:
+            self.windows.popitem(last=False)
         for incident in sorted(incidents):
             scope = incident.removesuffix("_limit")
             metrics.TOKEN_EXCEEDED.labels(scope=scope).inc()
