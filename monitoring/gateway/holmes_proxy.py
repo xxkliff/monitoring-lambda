@@ -52,12 +52,49 @@ PROMQL_FUNCTIONS = frozenset({
 
 MAX_PROMQL_LEN = 1024
 MAX_TIMEOUT_SECONDS = 15
+MAX_RANGE_SECONDS = 86400
+MIN_STEP_SECONDS = 15.0
 
 _METRIC_NAME_RE = re.compile(r"\b([a-zA-Z_:][a-zA-Z0-9_:]*)\b")
 _WILDCARD_NAME_RE = re.compile(r"__name__\s*=~")
 _LABEL_MATCH_RE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=|!=|=~|!~)")
 _STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
 _DURATION_RE = re.compile(r"\b\d+[smhdwy]\b")
+_STEP_DURATION_RE = re.compile(r"^(\d+(?:\.\d+)?)(s|m|h|d)?$")
+
+
+def _parse_prom_timestamp(raw: str) -> float:
+    try:
+        return float(raw)
+    except ValueError:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+
+
+def _parse_prom_step(raw: str) -> float:
+    m = _STEP_DURATION_RE.fullmatch(raw.strip())
+    if not m:
+        raise ValueError("invalid step")
+    val = float(m.group(1))
+    unit = m.group(2) or "s"
+    return val * {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}[unit]
+
+
+def validate_query_range(params: dict[str, str]) -> None:
+    """Enforce bounded query_range window (<=24h) and minimum step (>=15s) to prevent DoS."""
+    try:
+        start = _parse_prom_timestamp(params["start"])
+        end = _parse_prom_timestamp(params["end"])
+        step = _parse_prom_step(params["step"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise HTTPException(400, "Invalid query_range start, end, or step") from None
+    span = end - start
+    if span <= 0 or span > MAX_RANGE_SECONDS:
+        raise HTTPException(400, "query_range interval must be positive and at most 24 hours")
+    if step < MIN_STEP_SECONDS:
+        raise HTTPException(400, "query_range step must be at least 15 seconds")
 
 
 def validate_promql(query: str) -> None:
@@ -109,6 +146,7 @@ def healthz() -> dict[str, str]:
 
 @app.api_route("/prometheus/{path:path}", methods=["GET", "POST"])
 async def proxy_prometheus(path: str, request: Request) -> Response:
+    require_token(request)
     clean = "/" + path.lstrip("/")
     allowed_paths = {
         "/api/v1/query",
@@ -136,6 +174,8 @@ async def proxy_prometheus(path: str, request: Request) -> Response:
             raise HTTPException(403, "Label not allowed")
     if clean in ("/api/v1/query", "/api/v1/query_range"):
         validate_promql(params.get("query", ""))
+        if clean == "/api/v1/query_range":
+            validate_query_range(params)
         params["timeout"] = f"{MAX_TIMEOUT_SECONDS}s"
 
     upstream = f"{PROMETHEUS_URL}{clean}"
@@ -156,6 +196,21 @@ async def proxy_prometheus(path: str, request: Request) -> Response:
     data = payload.get("data")
     if clean == "/api/v1/label/__name__/values":
         payload["data"] = [n for n in data if n.startswith(ALLOWED_METRIC_PREFIXES)]
+    if clean == "/api/v1/alerts" and isinstance(data, dict) and isinstance(data.get("alerts"), list):
+        allowed_labels = {"alertname", "severity", "job", "channel", "source", "scope"}
+        projected = []
+        for alert in data["alerts"]:
+            if not isinstance(alert, dict):
+                continue
+            labels = alert.get("labels") if isinstance(alert.get("labels"), dict) else {}
+            annotations = alert.get("annotations") if isinstance(alert.get("annotations"), dict) else {}
+            projected.append({
+                "labels": {k: v for k, v in labels.items() if k in allowed_labels},
+                "annotations": {"summary": annotations["summary"]} if "summary" in annotations else {},
+                "state": alert.get("state"),
+                "activeAt": alert.get("activeAt"),
+            })
+        payload["data"] = {"alerts": projected}
     if clean in ("/api/v1/query", "/api/v1/query_range") and isinstance(data, dict):
         allowed = {"__name__", "job", "source", "channel", "scope", "reason", "result",
                    "detector", "action", "le", "severity", "operation", "outcome"}

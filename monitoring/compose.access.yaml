@@ -4,15 +4,18 @@ services:
     command: ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
     working_dir: /gateway
     restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost:8080/realms/mai-monitoring}
       KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-http://keycloak:8080/realms/mai-monitoring/protocol/openid-connect/certs}
-      REVOKED_SUBJECTS_FILE: ${REVOKED_SUBJECTS_FILE:-/data/revoked_subjects.json}
+      REVOKED_SUBJECTS_FILE: ${REVOKED_SUBJECTS_FILE:-/revocations/revoked_subjects.json}
     networks: [default, identity]
     ports: ["127.0.0.1:8100:8100"]
     volumes:
       - ./gateway:/gateway:ro
       - incident_data:/data:ro
+      - revocation_data:/revocations:ro
   grafana:
     networks: [identity]
     secrets: [grafana_oidc]
@@ -22,6 +25,7 @@ services:
       GF_AUTH_SIGNOUT_REDIRECT_URL: "${GRAFANA_ROOT_URL:-http://localhost:3000}/login?disableAutoLogin=true"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "${GF_AUTH_BASIC_ENABLED:-true}"
       GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
       GF_AUTH_GENERIC_OAUTH_NAME: MAI Keycloak
       GF_AUTH_GENERIC_OAUTH_AUTO_LOGIN: "true"

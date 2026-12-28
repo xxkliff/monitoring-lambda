@@ -46,16 +46,6 @@ class Question(BaseModel):
 
 
 async def ask(subject, body):
-    sensitive = dlp.detect_sensitive(body.question)
-    if sensitive:
-        HOLMES_REQUESTS.labels(outcome="dlp_blocked").inc()
-        for category in sensitive:
-            HOLMES_DLP_BLOCKED.labels(category=category).inc()
-        print(json.dumps({"event": "holmes.dlp.blocked", "categories": sensitive}), flush=True)
-        raise HTTPException(
-            400,
-            "Sensitive data detected in question; redact secrets or personal data before querying HolmesGPT",
-        )
     now = time.monotonic()
     for key, (stamp, _) in list(history.items()):
         if stamp <= now - TTL:
@@ -67,6 +57,21 @@ async def ask(subject, body):
     key = (subject, cid)
     if body.conversation and key not in history:
         raise HTTPException(410, "Chat expired")
+    prior_user = [m["content"] for m in history.get(key, (0, []))[1] if m.get("role") == "user"]
+    sensitive = sorted(
+        set(dlp.detect_sensitive(body.question))
+        | set(dlp.detect_sensitive("".join([*prior_user[-2:], body.question])))
+        | set(dlp.detect_sensitive("\n".join([*prior_user[-2:], body.question])))
+    )
+    if sensitive:
+        HOLMES_REQUESTS.labels(outcome="dlp_blocked").inc()
+        for category in sensitive:
+            HOLMES_DLP_BLOCKED.labels(category=category).inc()
+        print(json.dumps({"event": "holmes.dlp.blocked", "categories": sensitive}), flush=True)
+        raise HTTPException(
+            400,
+            "Sensitive data detected in question; redact secrets or personal data before querying HolmesGPT",
+        )
     stamps = rates.get(subject, deque())
     while stamps and stamps[0] <= now - 60:
         stamps.popleft()

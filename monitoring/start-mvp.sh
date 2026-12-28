@@ -22,7 +22,7 @@ fi
 python3 monitoring/access/keycloak/grafana.py
 "${app[@]}" up -d --wait --wait-timeout 180
 docker compose -f monitoring/compose.yaml -f monitoring/compose.access.yaml -f monitoring/compose.private.yaml \
-    run -T --rm --no-deps receiver python /gateway/init_revocations.py
+    run -T --rm --no-deps -v monitoring-lab_revocation_data:/revocations access-api python /gateway/init_revocations.py
 python3 monitoring/alerts/configure.py --start
 if [[ "${MAI_TLS:-1}" == 1 ]]; then
     curl --cacert "$HOME/.config/mai-monitoring/tls/fullchain.pem" -fsS --retry 10 --retry-all-errors https://localhost:8443/ready

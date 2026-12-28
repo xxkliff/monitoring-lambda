@@ -10,6 +10,11 @@ import httpx
 
 def mai_auth(request):
     request.headers.pop("x-api-key", None)
+    if request.url.host == "holmes-proxy":
+        token = os.environ.get("HOLMES_PROXY_TOKEN", "").strip()
+        if token:
+            request.headers["Authorization"] = "Bearer " + token
+        return
     if request.url.host == "api-ai.mai.ru":
         if request.url.scheme != "https" or request.url.port not in (None, 443):
             raise RuntimeError("Unexpected relay origin")
