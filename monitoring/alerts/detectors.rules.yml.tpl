@@ -109,3 +109,14 @@ groups:
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Container memory usage above 1.5 GiB"}
+      - alert: MaiModerationWarnSpike
+        expr: |
+          sum by (channel) (increase(mai_moderation_actions_total{job="mai-agent",action="warn"}[10m])) >= 10
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Elevated moderation warning count"}
+      - alert: MaiCadvisorDown
+        expr: up{job="cadvisor"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Container resource metrics collector unavailable"}

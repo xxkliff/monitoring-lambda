@@ -1,0 +1,65 @@
+rule_files: [detectors.rules.yml]
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'mai_tool_calls_total{job="mai-agent"}'
+        values: '0+10x12'
+      - series: 'mai_tool_errors_total{job="mai-agent"}'
+        values: '0+2x12'
+      - series: 'mai_moderation_total{job="mai-agent",channel="web",result="no_match"}'
+        values: '0+8x20'
+      - series: 'mai_moderation_total{job="mai-agent",channel="web",result="error"}'
+        values: '0+2x20'
+      - series: 'mai_moderation_actions_total{job="mai-agent",channel="web",action="warn"}'
+        values: '0+1x20'
+      - series: 'container_memory_working_set_bytes{name="mai-backend"}'
+        values: '2147483648x10'
+      - series: 'up{job="cadvisor"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MaiToolErrorRate
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Hermes tool error ratio above 10 percent"}
+      - eval_time: 5m
+        alertname: MaiModerationDegraded
+        exp_alerts:
+          - exp_labels: {severity: warning, channel: web}
+            exp_annotations: {summary: "Text moderation error or queue limit ratio above 10 percent"}
+      - eval_time: 8m
+        alertname: MaiModerationWarnSpike
+        exp_alerts:
+          - exp_labels: {severity: warning, channel: web}
+            exp_annotations: {summary: "Elevated moderation warning count"}
+      - eval_time: 3m
+        alertname: MaiContainerHighMemory
+        exp_alerts:
+          - exp_labels: {severity: warning, name: mai-backend}
+            exp_annotations: {summary: "Container memory usage above 1.5 GiB"}
+      - eval_time: 3m
+        alertname: MaiCadvisorDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: cadvisor}
+            exp_annotations: {summary: "Container resource metrics collector unavailable"}
+  - interval: 30s
+    input_series:
+      - series: 'mai_tool_calls_total{job="mai-agent"}'
+        values: '0+1x12'
+      - series: 'mai_tool_errors_total{job="mai-agent"}'
+        values: '0+1x12'
+      - series: 'container_memory_working_set_bytes{name="mai-backend"}'
+        values: '536870912x10'
+      - series: 'up{job="cadvisor"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MaiToolErrorRate
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: MaiContainerHighMemory
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: MaiCadvisorDown
+        exp_alerts: []

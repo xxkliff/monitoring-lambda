@@ -18,6 +18,7 @@ DB = os.getenv("INCIDENT_DB", "/data/events.db")
 MAX_BODY_BYTES = 262_144
 NAMES = {"MaiLLMHighLatency", "MaiLLMErrorRate", "MaiLLMUnavailable", "MaiHTTPHighLatency", "MaiHTTPOverload",
          "MaiToolErrorRate", "MaiModerationDegraded", "MaiContainerHighMemory",
+         "MaiModerationWarnSpike", "MaiCadvisorDown",
          "MaiAgentDown", "MaiTrafficSpike", "MaiHighErrorRate", "MaiToolLoop", "MaiChatRateLimited",
          "MaiTokenBudgetExceeded", "MaiSessionTerminated"}
 AI = os.getenv("AUTO_INVESTIGATE") == "1"
