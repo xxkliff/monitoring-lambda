@@ -36,11 +36,11 @@ def check_policy():
     if enabled != {"prometheus/metrics", "grafana/dashboards"}:
         raise RuntimeError("Unexpected enabled toolsets")
     grafana = cfg["grafana/dashboards"]["config"]
-    if (grafana["api_url"] != "http://grafana:3000" or grafana["enable_rendering"]
-            or cfg["prometheus/metrics"]["config"]["prometheus_url"] != "http://prometheus:9090"):
+    if (grafana["api_url"] != "http://holmes-proxy:8082/grafana" or grafana["enable_rendering"]
+            or cfg["prometheus/metrics"]["config"]["prometheus_url"] != "http://holmes-proxy:8082/prometheus"):
         raise RuntimeError("Unexpected monitoring tool endpoint")
     with httpx.Client(trust_env=False, timeout=8) as client:
-        response = client.get("http://grafana:3000/api/access-control/user/permissions",
+        response = client.get("http://holmes-proxy:8082/grafana/api/access-control/user/permissions",
                               headers={"Authorization": "Bearer " + os.environ["GRAFANA_API_KEY"]})
         response.raise_for_status()
         permissions = response.json()

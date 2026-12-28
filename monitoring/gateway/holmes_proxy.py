@@ -1,0 +1,187 @@
+"""Read-only sanitizing proxy between HolmesGPT and Prometheus/Grafana.
+
+Enforces data minimization at the network/API boundary so HolmesGPT can only read
+allowlisted aggregate metrics and allowlisted dashboard definitions — never Loki,
+raw logs, datasource credentials, user directories, or arbitrary high-cardinality series.
+"""
+import json
+import os
+import re
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+PROMETHEUS_URL = os.getenv("PROMETHEUS_UPSTREAM", "http://prometheus:9090").rstrip("/")
+GRAFANA_URL = os.getenv("GRAFANA_UPSTREAM", "http://grafana:3000").rstrip("/")
+
+ALLOWED_METRIC_PREFIXES = (
+    "mai_",
+    "llm_tokens_total",
+    "up",
+    "container_",
+    "node_",
+    "process_",
+    "prometheus_",
+)
+ALLOWED_DASHBOARD_UIDS = frozenset(
+    uid.strip()
+    for uid in os.getenv("HOLMES_ALLOWED_DASHBOARDS", "mai-overview,mai-security,mai-incidents").split(",")
+    if uid.strip()
+)
+DISALLOWED_LABEL_NAMES = frozenset({
+    "user", "username", "email", "phone", "full_name", "fio",
+    "text", "prompt", "message", "content", "body",
+    "token", "secret", "password", "authorization", "cookie", "api_key",
+})
+PROMQL_FUNCTIONS = frozenset({
+    "sum", "avg", "min", "max", "count", "topk", "bottomk", "quantile", "stddev", "stdvar",
+    "rate", "irate", "increase", "delta", "idelta", "deriv", "changes", "resets",
+    "histogram_quantile", "clamp", "clamp_min", "clamp_max", "abs", "ceil", "floor", "round",
+    "scalar", "vector", "absent", "absent_over_time", "present_over_time",
+    "avg_over_time", "min_over_time", "max_over_time", "sum_over_time", "count_over_time",
+    "quantile_over_time", "by", "without", "on", "ignoring", "group_left", "group_right",
+    "and", "or", "unless", "bool", "offset", "inf", "nan",
+})
+
+MAX_PROMQL_LEN = 1024
+MAX_TIMEOUT_SECONDS = 15
+
+_METRIC_NAME_RE = re.compile(r"\b([a-zA-Z_:][a-zA-Z0-9_:]*)\b")
+_WILDCARD_NAME_RE = re.compile(r"__name__\s*=~")
+_LABEL_MATCH_RE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=|!=|=~|!~)")
+_STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
+_DURATION_RE = re.compile(r"\b\d+[smhdwy]\b")
+
+
+def validate_promql(query: str) -> None:
+    """Validate that a PromQL expression only accesses allowlisted aggregate metrics."""
+    if not isinstance(query, str) or not query.strip():
+        raise HTTPException(400, "Empty PromQL query")
+    if len(query) > MAX_PROMQL_LEN:
+        raise HTTPException(400, "PromQL query exceeds maximum length")
+    if _WILDCARD_NAME_RE.search(query):
+        raise HTTPException(403, "Wildcard metric name selectors are not permitted")
+
+    stripped = _STRING_LITERAL_RE.sub('""', query)
+    for label in _LABEL_MATCH_RE.findall(stripped):
+        if label.lower() in DISALLOWED_LABEL_NAMES:
+            raise HTTPException(403, f"Disallowed label in query: {label}")
+
+    # Remove label matcher blocks {...} before scanning metric identifiers
+    no_braces = re.sub(r"\{[^}]*\}", " ", stripped)
+    no_durations = _DURATION_RE.sub(" ", no_braces)
+    for ident in _METRIC_NAME_RE.findall(no_durations):
+        lower = ident.lower()
+        if lower in PROMQL_FUNCTIONS or lower in ("le", "job", "channel", "scope", "source", "reason", "result", "action", "detector", "severity", "instance"):
+            continue
+        if not any(ident == prefix or ident.startswith(prefix) for prefix in ALLOWED_METRIC_PREFIXES):
+            raise HTTPException(403, f"Metric not in Holmes allowlist: {ident}")
+
+
+def validate_grafana_path(path: str, method: str) -> None:
+    """Allow only read-only dashboard metadata and permission introspection."""
+    if method != "GET":
+        raise HTTPException(403, "Only GET requests are allowed to Grafana")
+    clean = "/" + path.lstrip("/")
+    if clean == "/api/access-control/user/permissions":
+        return
+    if clean in ("/api/search", "/api/folders"):
+        return
+    match = re.fullmatch(r"/api/dashboards/uid/([A-Za-z0-9_-]{1,64})", clean)
+    if match:
+        if match.group(1) not in ALLOWED_DASHBOARD_UIDS:
+            raise HTTPException(403, "Dashboard UID is not in Holmes allowlist")
+        return
+    raise HTTPException(403, "Grafana endpoint is blocked by Holmes read-only policy")
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.api_route("/prometheus/{path:path}", methods=["GET", "POST"])
+async def proxy_prometheus(path: str, request: Request) -> Response:
+    clean = "/" + path.lstrip("/")
+    allowed_paths = {
+        "/api/v1/query",
+        "/api/v1/query_range",
+        "/api/v1/alerts",
+        "/api/v1/rules",
+        "/api/v1/status/buildinfo",
+        "/api/v1/status/runtimeinfo",
+        "/-/ready",
+        "/-/healthy",
+    }
+    if clean not in allowed_paths and not re.fullmatch(r"/api/v1/label/[a-zA-Z_][a-zA-Z0-9_]*/values", clean):
+        raise HTTPException(403, "Prometheus endpoint is not allowed for Holmes")
+
+    params = dict(request.query_params)
+    if request.method == "POST":
+        form = await request.form()
+        for k, v in form.items():
+            if isinstance(v, str):
+                params[k] = v
+
+    if clean in ("/api/v1/query", "/api/v1/query_range"):
+        validate_promql(params.get("query", ""))
+        params["timeout"] = f"{MAX_TIMEOUT_SECONDS}s"
+
+    upstream = f"{PROMETHEUS_URL}{clean}"
+    try:
+        async with httpx.AsyncClient(timeout=MAX_TIMEOUT_SECONDS + 2, trust_env=False) as client:
+            if request.method == "POST":
+                resp = await client.post(upstream, data=params)
+            else:
+                resp = await client.get(upstream, params=params)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Prometheus upstream unavailable") from exc
+
+    return Response(
+        content=resp.content,
+        status_code=resp.status_code,
+        media_type=resp.headers.get("content-type", "application/json"),
+    )
+
+
+@app.api_route("/grafana/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+async def proxy_grafana(path: str, request: Request) -> Response:
+    validate_grafana_path(path, request.method)
+    clean = "/" + path.lstrip("/")
+    params = dict(request.query_params)
+    if clean == "/api/search":
+        params["type"] = "dash-db"
+
+    headers = {}
+    auth = request.headers.get("authorization")
+    if auth:
+        headers["Authorization"] = auth
+
+    upstream = f"{GRAFANA_URL}{clean}"
+    if params:
+        upstream = f"{upstream}?{urlencode(params)}"
+
+    try:
+        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+            resp = await client.get(upstream, headers=headers)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Grafana upstream unavailable") from exc
+
+    content = resp.content
+    if clean == "/api/search" and resp.status_code == 200:
+        try:
+            items = json.loads(content)
+            if isinstance(items, list):
+                filtered = [item for item in items if isinstance(item, dict) and item.get("uid") in ALLOWED_DASHBOARD_UIDS]
+                content = json.dumps(filtered).encode("utf-8")
+        except ValueError:
+            pass
+
+    return Response(
+        content=content,
+        status_code=resp.status_code,
+        media_type=resp.headers.get("content-type", "application/json"),
+    )

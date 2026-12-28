@@ -19,6 +19,23 @@ services:
     volumes:
       - ./gateway:/gateway:ro
       - incident_data:/data
+  holmes-proxy:
+    image: mai-agent-backend:latest
+    command: ["uvicorn", "holmes_proxy:app", "--host", "0.0.0.0", "--port", "8082", "--no-access-log"]
+    working_dir: /gateway
+    restart: unless-stopped
+    volumes:
+      - ./gateway:/gateway:ro
+    depends_on:
+      prometheus:
+        condition: service_started
+      grafana:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8082/healthz', timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
   holmes:
     image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/holmes@sha256:e17b24d30afb70d1808fd1c03a6c2520b6e91d3cabde25e88872ccedada5f7e2
     profiles: ["ai"]
@@ -37,9 +54,7 @@ services:
       - ./holmes:/opt/monitoring:ro
     entrypoint: ["python", "/opt/monitoring/start.py"]
     depends_on:
-      prometheus:
-        condition: service_started
-      grafana:
+      holmes-proxy:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5050/healthz', timeout=5)"]

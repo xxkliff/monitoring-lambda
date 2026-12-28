@@ -4,5 +4,6 @@ providers:
     type: file
     folder: MAI
     disableDeletion: true
+    allowUiUpdates: false
     options:
       path: /var/lib/mai-dashboards

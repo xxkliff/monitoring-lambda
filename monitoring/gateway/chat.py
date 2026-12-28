@@ -1,5 +1,6 @@
 """Single-process, bounded Holmes chat. No transcripts in logs or on disk."""
 import asyncio
+import json
 import time
 from collections import OrderedDict, deque
 from uuid import UUID, uuid4
@@ -7,6 +8,8 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+
+import dlp
 
 PROMPT = """Ты аналитик ИБ мониторинга МАИ. Отвечай по-русски. Только чтение.
 Для вопросов о дашбордах используй инструменты Grafana, для значений метрик — Prometheus.
@@ -26,6 +29,13 @@ class Question(BaseModel):
 
 
 async def ask(subject, body):
+    sensitive = dlp.detect_sensitive(body.question)
+    if sensitive:
+        print(json.dumps({"event": "holmes.dlp.blocked", "categories": sensitive}), flush=True)
+        raise HTTPException(
+            400,
+            "Sensitive data detected in question; redact secrets or personal data before querying HolmesGPT",
+        )
     now = time.monotonic()
     for key, (stamp, _) in list(history.items()):
         if stamp <= now - TTL:
@@ -56,13 +66,21 @@ async def ask(subject, body):
             answer = response.json().get("analysis")
         if not isinstance(answer, str) or not answer.strip():
             raise HTTPException(502, "Empty Holmes response")
-        answer = answer[:20000]
+        answer = dlp.redact_secrets(answer[:20000])
         messages = messages[-6:] + [dict(role="user", content=body.question),
                                    dict(role="assistant", content=answer[:3000])]
         history[key] = (time.monotonic(), messages)
         history.move_to_end(key)
         if len(history) > 128:
             history.popitem(last=False)
+        print(
+            json.dumps({
+                "event": "holmes.chat.completed",
+                "duration_ms": round((time.monotonic() - now) * 1000, 2),
+                "answer_chars": len(answer),
+            }),
+            flush=True,
+        )
         return dict(answer=answer, conversation=str(cid))
     except (TimeoutError, httpx.TimeoutException) as exc:
         raise HTTPException(504, "Holmes timeout") from exc

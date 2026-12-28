@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections import deque
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlencode
@@ -123,8 +124,15 @@ def investigate(name, counts):
         return json.load(response)["analysis"][:6000]
 
 
+def can_investigate(history: deque[float], now: float, max_per_hour: int) -> bool:
+    while history and history[0] <= now - 3600:
+        history.popleft()
+    return max_per_hour > 0 and len(history) < max_per_hour
+
+
 def worker():
-    next_ai = 0
+    next_ai = 0.0
+    ai_history: deque[float] = deque()
     while True:
         time.sleep(2)
         with closing(connect()) as db, db:
@@ -136,8 +144,11 @@ def worker():
         counts = evidence()
         summary = json.dumps(counts)
         state = "metrics_only"
-        if AI and time.monotonic() >= next_ai:
-            next_ai = time.monotonic() + int(os.getenv("AI_INVESTIGATION_COOLDOWN", "300"))
+        now = time.monotonic()
+        max_per_hour = int(os.getenv("AI_MAX_INVESTIGATIONS_PER_HOUR", "6"))
+        if AI and now >= next_ai and can_investigate(ai_history, now, max_per_hour):
+            next_ai = now + int(os.getenv("AI_INVESTIGATION_COOLDOWN", "300"))
+            ai_history.append(now)
             try:
                 summary = investigate(name, counts)
                 state = "analyzed"
