@@ -366,7 +366,7 @@ docker run --rm --network none -v "$PWD:/config:ro" --entrypoint /bin/promtool p
   test rules /config/alerts.test.yml /config/detectors.test.yml /config/performance.test.yml /config/resources.test.yml
 ```
 
-## Структура проекта и документация
+## Структура проекта
 
 ```text
 .
@@ -391,11 +391,3 @@ docker run --rm --network none -v "$PWD:/config:ro" --entrypoint /bin/promtool p
 ├── tests/                       # Pytest-набор (202 теста)
 └── docs/                        # Архитектура, развёртывание, ИБ, Runbook и отчёты
 ```
-
-### Ключевые документы в `docs/` и `monitoring/`
-- [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md) — сетевая изоляция, защита HolmesGPT/DLP, RBAC и аудит админов
-- [docs/RUNBOOK.md](docs/RUNBOOK.md) — регламент реагирования на алерты, отзыв прав скомпрометированного админа, бэкапы
-- [docs/MONITORING_V02_REPORT.md](docs/MONITORING_V02_REPORT.md) — техническое дополнение к отчёту с замерами v0.2.0–0.2.2
-- [monitoring/MVP.md](monitoring/MVP.md) — подробная инструкция локального стенда, алертов P1.1, метрик P1.2 и Redis
-- [scripts/loadtest/README.md](scripts/loadtest/README.md) — методика и результаты нагрузочных, Chaos- и Soak-испытаний
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/INCIDENTS.md](docs/INCIDENTS.md), [docs/MODERATION.md](docs/MODERATION.md), [docs/TOKEN_BUDGET.md](docs/TOKEN_BUDGET.md), [docs/TOOL_LOOP.md](docs/TOOL_LOOP.md)
