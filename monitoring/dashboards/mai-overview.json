@@ -576,7 +576,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "mai_active_sessions{job=\"mai-agent\"}",
+          "expr": "max by (channel) (mai_active_sessions{job=\"mai-agent\"})",
           "legendFormat": "{{channel}}",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "instant": false,

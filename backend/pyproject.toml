@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "FastAPI backend for MAI-Agent"
 requires-python = ">=3.11"
 dependencies = [
+    "redis>=5.2,<9",
     "alembic>=1.14,<2",
     "agent-client-protocol==0.9.0",
     "fastapi>=0.115,<1",

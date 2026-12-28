@@ -48,22 +48,33 @@ class ModerationManager:
     async def _apply(
         self, channel: str, sid: UUID, *, text: str = "", epoch: int | None = None
     ) -> Decision:
+        spam = False
+        expected_epoch = epoch
+        if epoch is None:
+            # Never hold a DB connection or row lock across the Redis round trip.
+            with SessionLocal() as db:
+                current = db.get(AgentSession, sid)
+                if current is None:
+                    return Decision("terminate", 0)
+                expected_epoch = current.moderation_epoch
+                score = current.moderation_score
+                if WarnCounter(score, current.moderation_warned).terminated:
+                    return Decision("terminate", score)
+            spam, retry_after = await metrics.record_message(channel, f"{sid}:{expected_epoch}")
+            if retry_after:
+                return Decision("rate_limited", score, retry_after)
+
         # Блокируем строку только на время обновления. Внутри транзакции нет await.
         with SessionLocal.begin() as db:
             session = db.get(AgentSession, sid, with_for_update=True)
-            if session is None or (epoch is not None and epoch != session.moderation_epoch):
+            if session is None or expected_epoch != session.moderation_epoch:
                 return Decision("terminate", 0)
             counter = WarnCounter(session.moderation_score, session.moderation_warned)
             if counter.terminated:
                 return Decision("terminate", counter.score)
 
-            spam = False
             profanity = epoch is not None
             if epoch is None:
-                key = f"{sid}:{session.moderation_epoch}"
-                spam, retry_after = metrics.record_message(channel, key)
-                if retry_after:
-                    return Decision("rate_limited", counter.score, retry_after)
                 if spam:
                     counter.add_points(self.SPAM_POINTS)
                 if not counter.terminated:
@@ -82,10 +93,10 @@ class ModerationManager:
 
         # Publish only after a successful transaction.
         if counter.terminated:
-            trackers[channel].remove(str(sid))
+            await trackers[channel].update("remove", str(sid))
         elif epoch is None:
             # A delayed classifier result is not a new user message.
-            trackers[channel].touch(str(sid))
+            await trackers[channel].update("touch", str(sid))
 
         if spam:
             report_incident("security.spam.detected", "spam", "medium",

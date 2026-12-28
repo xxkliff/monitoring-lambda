@@ -7,6 +7,8 @@ from time import monotonic
 
 from prometheus_client import Gauge
 
+from app.state_store import shared_state
+
 
 ACTIVE_SESSIONS = Gauge(name="mai_active_sessions", documentation="Number of active chat sessions",
                         labelnames=["channel"])
@@ -33,6 +35,21 @@ class ActiveSessionTracker:
         self.sessions: OrderedDict[str, float] = OrderedDict()
         self.gauge = ACTIVE_SESSIONS.labels(channel=self.channel)
         self.gauge.set(0)
+
+    async def update(self, action: str, session_id: str = "") -> None:
+        if action == "touch":
+            self.touch(session_id)
+        elif action == "remove":
+            self.remove(session_id)
+        elif action == "cleanup":
+            self.cleanup()
+        else:
+            raise ValueError("Unknown session operation")
+        count = await shared_state.touch_active_session(
+            self.channel, session_id, ttl=self.ttl, action=action, max_sessions=self.max_sessions,
+        )
+        if count is not None:
+            self.gauge.set(count)
 
     def touch(self, session_id: str) -> None:
         """Обновить активность и вытеснить старейшую запись при переполнении."""
@@ -76,4 +93,4 @@ async def cleanup_loop(
     while True:
         await asyncio.sleep(interval)
         for tracker in trackers:
-            tracker.cleanup()
+            await tracker.update("cleanup")

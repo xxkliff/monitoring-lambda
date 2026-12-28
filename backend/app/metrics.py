@@ -38,8 +38,8 @@ for _channel in _detectors:
     SESSIONS_CREATED.labels(channel=_channel)
 
 
-def record_message(channel: str, session_id: str) -> tuple[bool, int]:
-    crossed, retry_after = _detectors[channel].record(session_id)
+async def record_message(channel: str, session_id: str) -> tuple[bool, int]:
+    crossed, retry_after = await _detectors[channel].record_shared(session_id)
     if crossed:
         SPAM_EVENTS.labels(channel=channel).inc()
     if retry_after:

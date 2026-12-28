@@ -278,7 +278,7 @@ class TelegramService:
                 return
             sid = str(session.id)
             db.commit()
-            trackers["telegram"].remove(sid)
+        await trackers["telegram"].update("remove", sid)
         await self._send(token, chat_id, "Новый чат начат. Напишите вопрос.")
 
     async def _download_file(self, token: str, file_id: str) -> tuple[str, bytes] | None:

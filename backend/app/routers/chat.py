@@ -176,5 +176,5 @@ async def delete_session(session_id: UUID, db: Session = Depends(get_db)) -> Non
     session = _session_or_404(db, session_id)
     db.delete(session)
     db.commit()
-    trackers["web"].remove(str(session_id))
+    await trackers["web"].update("remove", str(session_id))
     await hermes_manager.close_session(str(session_id))

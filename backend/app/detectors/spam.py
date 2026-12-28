@@ -43,18 +43,24 @@ class SpamDetector:
         return crossed
 
     @measure_detector
-    def record(self, session_id: str) -> tuple[bool, int]:
-        """Return a threshold crossing and retry delay. Rejected attempts never extend the window."""
-        active_store = self.store if self.store is not None else shared_state
-        shared = active_store.record_sliding_window(
-            self.namespace,
-            session_id,
-            window=self.window,
-            limit=self.limit,
-            capacity=self.capacity,
+    async def record_shared(self, session_id: str) -> tuple[bool, int]:
+        store = self.store if self.store is not None else shared_state
+        result = await store.record_sliding_window(
+            self.namespace, session_id, window=self.window, limit=self.limit, capacity=self.capacity,
         )
-        if shared is not None:
-            return shared
+        # Mirror accepted messages for short outages. Never prolong a rejected window.
+        if result is None:
+            return self._local(session_id)
+        if not result[1]:
+            self._local(session_id)
+        return result
+
+    @measure_detector
+    def record(self, session_id: str) -> tuple[bool, int]:
+        """Synchronous local-only entry point."""
+        return self._local(session_id)
+
+    def _local(self, session_id: str) -> tuple[bool, int]:
         capacity = self.capacity
         now = monotonic()
         if now - self.last_cleanup >= self.cleanup_interval:

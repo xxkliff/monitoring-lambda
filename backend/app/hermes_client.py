@@ -457,7 +457,7 @@ class HermesClientManager:
         with log_operation("hermes.prompt") as operation:
             async with self._session(session_id):
                 try:
-                    ticket = self.budgets.before_request(session_id) if self.budgets else None
+                    ticket = await self.budgets.admit(session_id) if self.budgets else None
                     entry = await self._open(session_id, hermes_session_id)
                 except BudgetExceeded:
                     operation.error_code = "token_budget_exceeded"
@@ -504,7 +504,7 @@ class HermesClientManager:
                     entry.previous_output_tokens = usage.output_tokens
                     metrics.record_tokens(incoming, outgoing)
                     if ticket is not None:
-                        self.budgets.charge(*ticket, incoming, outgoing)
+                        await self.budgets.settle(*ticket, incoming, outgoing)
                 if response.stop_reason in _STOP_REASONS:
                     operation.stop_reason = response.stop_reason
                 if entry.callbacks.stop_reason:
