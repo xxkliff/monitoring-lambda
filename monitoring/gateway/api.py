@@ -1,6 +1,8 @@
 """Local console API. A verified Keycloak access token is required for every operation."""
 import json
+import os
 from hashlib import sha256
+from pathlib import Path
 import sqlite3
 from contextlib import closing
 from urllib.request import urlopen
@@ -11,8 +13,31 @@ import jwt
 from fastapi import FastAPI, HTTPException, Request
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-ISSUER = "http://localhost:8080/realms/mai-monitoring"
-KEYS = jwt.PyJWKClient("http://keycloak:8080/realms/mai-monitoring/protocol/openid-connect/certs", timeout=4)
+ISSUER = os.getenv("KEYCLOAK_ISSUER", "http://localhost:8080/realms/mai-monitoring")
+KEYS = jwt.PyJWKClient(
+    os.getenv("KEYCLOAK_JWKS_URL", "http://keycloak:8080/realms/mai-monitoring/protocol/openid-connect/certs"),
+    timeout=4,
+)
+REVOKED_FILE = os.getenv("REVOKED_SUBJECTS_FILE", "")
+ROLE_PRIORITY = ("superadmin", "ops_admin", "admin", "analyst", "viewer")
+ANALYST_ROLES = frozenset({"superadmin", "ops_admin", "admin", "analyst"})
+
+
+def _is_revoked(subject: str, issued_at: int | float) -> bool:
+    path = REVOKED_FILE or os.getenv("REVOKED_SUBJECTS_FILE", "")
+    if not path:
+        return False
+    p = Path(path)
+    if not p.is_file():
+        return False
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    cutoff = data.get(subject)
+    return isinstance(cutoff, (int, float)) and issued_at <= cutoff
 
 
 def identity(header):
@@ -27,8 +52,10 @@ def identity(header):
         raise HTTPException(401, "Invalid access token") from exc
     if claims.get("azp") != "monitoring-cli" or claims.get("typ") != "Bearer":
         raise HTTPException(401, "Wrong client or token type")
+    if _is_revoked(claims["sub"], claims["iat"]):
+        raise HTTPException(401, "Access token revoked")
     roles = claims.get("monitoring_roles", [])
-    role = next((r for r in ("admin", "analyst", "viewer") if r in roles), None)
+    role = next((r for r in ROLE_PRIORITY if r in roles), None)
     if not role:
         raise HTTPException(403, "Monitoring role required")
     return claims["sub"], role
@@ -56,7 +83,7 @@ def read(action: str, request: Request):
                         data[name] = r.status
                 except OSError:
                     data[name] = "unavailable"
-        elif action == "reports" and role in ("analyst", "admin"):
+        elif action == "reports" and role in ANALYST_ROLES:
             with closing(sqlite3.connect("file:/data/events.db?mode=ro", uri=True)) as db:
                 db.row_factory = sqlite3.Row
                 data = [dict(row) for row in db.execute(
@@ -79,7 +106,7 @@ async def chat_request(request: Request):
     try:
         sub, role = identity(request.headers.get("authorization", ""))
         audit.update(subject=sha256(sub.encode()).hexdigest()[:24], role=role)
-        if role not in ("analyst", "admin"):
+        if role not in ANALYST_ROLES:
             raise HTTPException(403, "Analyst role required")
         raw = bytearray()
         async for chunk in request.stream():
@@ -102,8 +129,17 @@ async def chat_request(request: Request):
 
 @app.delete("/chat/{cid}")
 async def clear_chat(cid: UUID, request: Request):
-    sub, role = identity(request.headers.get("authorization", ""))
-    if role not in ("analyst", "admin"):
-        raise HTTPException(403, "Analyst role required")
-    chat.history.pop((sub, cid), None)
-    return {"cleared": True}
+    audit = {"event": "access", "action": "chat_clear", "result": "denied"}
+    try:
+        sub, role = identity(request.headers.get("authorization", ""))
+        audit.update(subject=sha256(sub.encode()).hexdigest()[:24], role=role)
+        if role not in ANALYST_ROLES:
+            raise HTTPException(403, "Analyst role required")
+        chat.history.pop((sub, cid), None)
+        audit["result"] = "ok"
+        return {"cleared": True}
+    except HTTPException as exc:
+        audit["status"] = exc.status_code
+        raise
+    finally:
+        print(json.dumps(audit), flush=True)
