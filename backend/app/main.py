@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from fastapi.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app.state_store import shared_state
 from app import llm_metrics
 from app.active_sessions import cleanup_loop, trackers
 from app.config import get_settings
@@ -57,6 +58,7 @@ async def lifespan(app: FastAPI):
             with suppress(asyncio.CancelledError):
                 await reaper
             await hermes_manager.close_all()
+            await shared_state.close()
 
 
 app = FastAPI(

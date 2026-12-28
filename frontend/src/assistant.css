@@ -393,11 +393,10 @@
 .assistant-composer-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: .45rem;
 }
 
-.assistant-attach,
 .assistant-send {
   display: flex;
   align-items: center;
@@ -407,25 +406,6 @@
   border-radius: .43rem;
 }
 
-.assistant-attach {
-  position: relative;
-  width: 2.6rem;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.assistant-attach:hover,
-.assistant-attach:focus-within {
-  color: var(--primary);
-  background: var(--assistant-hover);
-}
-
-.assistant-attach:has(input:disabled) {
-  opacity: .55;
-  cursor: default;
-}
-
-.assistant-attach > .ui-icon,
 .assistant-send > .ui-icon {
   font-size: 1.08rem;
 }
@@ -466,34 +446,6 @@
 .assistant-composer-hint > span { margin: 0 .2rem; }
 .assistant-composer-status { margin: .3rem .12rem 0; }
 
-.assistant-attachment {
-  display: grid;
-  grid-template-columns: 2rem minmax(0, 11rem) auto;
-  align-items: center;
-  justify-self: start;
-  gap: .35rem;
-  max-width: 100%;
-  margin: .14rem .35rem;
-  padding: .22rem .27rem .22rem .35rem;
-  border: 1px solid var(--assistant-rule);
-  border-radius: .45rem;
-  background: var(--assistant-paper);
-}
-
-.assistant-attachment > img {
-  width: 1.8rem;
-  height: 1.8rem;
-  border-radius: .28rem;
-  object-fit: cover;
-}
-
-.assistant-attachment > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: .75rem;
-}
-
 .assistant-sr-only {
   position: absolute;
   width: 1px;
@@ -507,8 +459,7 @@
   border: 0;
 }
 
-.assistant-workspace button:focus-visible,
-.assistant-attach:focus-within {
+.assistant-workspace button:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -566,8 +517,7 @@
   .assistant-welcome { padding-block: 1rem; }
   .assistant-suggestions { margin-top: 1.1rem; }
   .assistant-composer-area { padding-block-start: .3rem; }
-  .assistant-attach, .assistant-send { min-height: 2.75rem; }
-  .assistant-attach { width: 2.75rem; }
+  .assistant-send { min-height: 2.75rem; }
   .assistant-composer-hint { display: none; }
 }
 

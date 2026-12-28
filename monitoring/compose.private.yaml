@@ -6,22 +6,37 @@ services:
     environment:
       MAI_MODEL: ${MAI_MODEL:-deepseek-v4.1-flash}
       MAI_API_KEY_FILE: /run/secrets/mai_api_key
+    secrets: [mai_api_key, holmes_proxy_token]
+    networks: [assistant]
+  holmes-proxy:
+    networks: [default, assistant]
+    environment:
       GRAFANA_API_KEY_FILE: /run/secrets/grafana_api_key
-    secrets: [mai_api_key, grafana_api_key]
+    secrets: [grafana_api_key, holmes_proxy_token]
   alertmanager:
     secrets: [receiver_token]
+  access-api:
+    networks: [assistant]
+    environment:
+      METRICS_TOKEN_FILE: /run/secrets/access_metrics
+    secrets: [access_metrics]
   receiver:
+    networks: [assistant]
     environment:
       RECEIVER_TOKEN_FILE: /run/secrets/receiver_token
     secrets: [receiver_token]
   prometheus:
     ports: !reset []
-    secrets: [metrics_token]
+    secrets: [metrics_token, access_metrics]
   grafana:
     environment:
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_bootstrap
     secrets: [grafana_bootstrap]
 secrets:
+  access_metrics:
+    file: ${HOME}/.config/mai-monitoring/secrets/access_metrics
+  holmes_proxy_token:
+    file: ${HOME}/.config/mai-monitoring/secrets/holmes_proxy_token
   metrics_token:
     file: ${HOME}/.config/mai-monitoring/secrets/metrics_token
   receiver_token:
@@ -32,3 +47,6 @@ secrets:
     file: ${HOME}/.config/mai-monitoring/secrets/mai_api_key
   grafana_api_key:
     file: ${HOME}/.config/mai-monitoring/secrets/grafana_api_key
+
+networks:
+  assistant: {}

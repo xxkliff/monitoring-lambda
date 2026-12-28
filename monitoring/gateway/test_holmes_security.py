@@ -43,6 +43,8 @@ class HolmesProxyPolicyTests(unittest.TestCase):
             "",
             '{__name__=~".+"}',
             'secret_internal_metric{job="vault"}',
+            '{job="mai-agent"}',
+            '{__name__="private"}',
             'mai_http_requests_total{email="a@b.ru"}',
             'mai_http_requests_total{token="abc"}',
         ):

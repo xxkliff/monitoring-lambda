@@ -21,7 +21,8 @@ def mai_auth(request):
 
 
 def load_credentials():
-    for name in ("GRAFANA_API_KEY", "MAI_API_KEY"):
+    os.environ["HOLMES_PROXY_TOKEN"] = Path("/run/secrets/holmes_proxy_token").read_text().strip()
+    for name in ("MAI_API_KEY",):
         if path := os.getenv(name + "_FILE"):
             value = Path(path).read_text().strip()
             if not value:
@@ -33,15 +34,16 @@ def check_policy():
     import yaml
     cfg = yaml.safe_load(Path("/root/.holmes/config.yaml").read_text())["toolsets"]
     enabled = {name for name, settings in cfg.items() if settings.get("enabled")}
-    if enabled != {"prometheus/metrics", "grafana/dashboards"}:
+    if enabled != {"prometheus/metrics", "grafana/dashboards", "grafana/loki"}:
         raise RuntimeError("Unexpected enabled toolsets")
     grafana = cfg["grafana/dashboards"]["config"]
-    if (grafana["api_url"] != "http://holmes-proxy:8082/grafana" or grafana["enable_rendering"]
+    if (cfg["grafana/loki"]["config"]["api_url"] != "http://holmes-proxy:8082"
+            or grafana["api_url"] != "http://holmes-proxy:8082/grafana" or grafana["enable_rendering"]
             or cfg["prometheus/metrics"]["config"]["prometheus_url"] != "http://holmes-proxy:8082/prometheus"):
         raise RuntimeError("Unexpected monitoring tool endpoint")
     with httpx.Client(trust_env=False, timeout=8) as client:
         response = client.get("http://holmes-proxy:8082/grafana/api/access-control/user/permissions",
-                              headers={"Authorization": "Bearer " + os.environ["GRAFANA_API_KEY"]})
+                              headers={"Authorization": "Bearer " + os.environ["HOLMES_PROXY_TOKEN"]})
         response.raise_for_status()
         permissions = response.json()
         if "dashboards:read" not in permissions or any(

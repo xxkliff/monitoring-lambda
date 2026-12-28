@@ -6,44 +6,57 @@ id to a session internally. The transcript is owned by Hermes and is served
 back through the ACP ``session/load`` replay.
 """
 
-import base64
-import binascii
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app import metrics
 from app.active_sessions import trackers
 from app.concurrency import ServiceBusyError, llm_limiter
-from app.config import get_settings
 from app.db import get_db
 from app.event_logging import log_message
 from app.hermes_client import ToolLimitReached
-from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
+from app.hermes_client import HermesUnavailableError, hermes_manager
 from app.detectors.moderation_manager import moderation_manager
 from app.session_budgets import BudgetExceeded
 from app.models import AgentSession
 
-router = APIRouter(prefix="/chat", tags=["chat"])
 
-_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
+class TextChatRoute(APIRoute):
+    """Reject binary bodies before parsing and never echo rejected payloads."""
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def chat_request(request: Request):
+            if request.method == "POST":
+                mime = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+                if mime != "application/json":
+                    raise HTTPException(415, "Chat accepts JSON text requests only")
+            try:
+                return await handle(request)
+            except RequestValidationError:
+                raise HTTPException(422, "Invalid chat request. Attachments are not supported.") from None
+
+        return chat_request
+
+
+router = APIRouter(prefix="/chat", tags=["chat"], route_class=TextChatRoute)
 
 
 class SessionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     source: str = Field(default="web", pattern="^web$")
     external_id: None = None
 
 
-class ImagePayload(BaseModel):
-    data: str = Field(min_length=1, max_length=20_000_000)
-    mime_type: str = Field(min_length=3, max_length=100)
-
-
 class MessageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     content: str = Field(min_length=1, max_length=20000)
-    image: ImagePayload | None = None
 
 
 def _session_or_404(db: Session, session_id: UUID) -> AgentSession:
@@ -107,7 +120,7 @@ async def send_message(
     payload: MessageCreate,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    with log_message("web", has_image=payload.image is not None, session_id=str(session_id)):
+    with log_message("web", has_image=False, session_id=str(session_id)):
         return await _send_message(session_id, payload, db)
 
 
@@ -116,23 +129,10 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
     if not session.hermes_session_id:
         raise HTTPException(status_code=409, detail="Hermes session is not initialized")
 
-    content_blocks = None
-    prompt_text = payload.content
-    if payload.image is not None:
-        if payload.image.mime_type.lower() not in _IMAGE_MIME_TYPES:
-            raise HTTPException(status_code=422, detail="Unsupported image type")
-        try:
-            raw_size = base64.b64decode(payload.image.data, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise HTTPException(status_code=422, detail="Image data is not valid base64") from exc
-        if len(raw_size) > get_settings().max_image_size_bytes:
-            raise HTTPException(status_code=413, detail="Image is too large")
-        if raw_size.startswith((b"GIF87a", b"GIF89a")):
-            raise HTTPException(status_code=422, detail="GIF images are not supported")
-        content_blocks = {"data": payload.image.data, "mime_type": payload.image.mime_type}
-        prompt_text = with_image_instruction(payload.content)
-
-    decision = await moderation_manager.check("web", str(session.id), payload.content)
+    # Return the connection before Redis, moderation and the LLM queue.
+    hermes_id = session.hermes_session_id
+    db.rollback()
+    decision = await moderation_manager.check("web", str(session_id), payload.content)
     if decision.action == "rate_limited":
         raise HTTPException(
             status_code=429,
@@ -144,10 +144,9 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
     try:
         async with llm_limiter:
             response, used_hermes_session_id = await hermes_manager.prompt(
-                str(session.id),
-                session.hermes_session_id,
-                prompt_text,
-                content_blocks=content_blocks,
+                str(session_id),
+                hermes_id,
+                payload.content,
             )
     except ServiceBusyError as exc:
         raise HTTPException(
@@ -161,11 +160,12 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
         raise HTTPException(status_code=429, detail=decision.warning + str(exc)) from exc
     except HermesUnavailableError as exc:
         raise HTTPException(status_code=503, detail=decision.warning + "Hermes unavailable") from exc
-    if used_hermes_session_id and used_hermes_session_id != session.hermes_session_id:
-        # Stale session after a restart: the manager fell back to a fresh
-        # Hermes session — persist it for the next message.
-        session.hermes_session_id = used_hermes_session_id
-    db.commit()
+    if used_hermes_session_id and used_hermes_session_id != hermes_id:
+        # A concurrent request may already have renewed or deleted this session.
+        db.query(AgentSession).filter_by(
+            id=session_id, source="web", hermes_session_id=hermes_id
+        ).update({"hermes_session_id": used_hermes_session_id}, synchronize_session=False)
+        db.commit()
     if not response:
         raise HTTPException(status_code=502, detail=decision.warning + "Hermes returned an empty response")
     return {"role": "assistant", "content": decision.warning + response}
@@ -176,5 +176,5 @@ async def delete_session(session_id: UUID, db: Session = Depends(get_db)) -> Non
     session = _session_or_404(db, session_id)
     db.delete(session)
     db.commit()
-    trackers["web"].remove(str(session_id))
+    await trackers["web"].update("remove", str(session_id))
     await hermes_manager.close_session(str(session_id))

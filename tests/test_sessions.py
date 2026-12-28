@@ -2,13 +2,12 @@
 
 The Hermes ACP layer (``hermes_manager``) is mocked; the database is real.
 """
-import base64
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from app import hermes_client
-from app.hermes_client import hermes_manager, with_image_instruction
+from app.hermes_client import hermes_manager
 
 
 def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
@@ -18,9 +17,7 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
     async def fake_start(session_id):
         return state["hermes_session_id"]
 
-    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
-        if content_blocks is not None:
-            return f"answered-image:{content_blocks['mime_type']}", state["hermes_session_id"]
+    async def fake_prompt(session_id, hermes_session_id, text):
         return f"answered:{text}", state["hermes_session_id"]
 
     async def fake_history(session_id, hermes_session_id):
@@ -78,29 +75,26 @@ def test_send_message_replies_and_history_is_served(client, monkeypatch):
     ]
 
 
-def test_send_message_with_image_passes_content_blocks(client, monkeypatch):
-    _mock_hermes(monkeypatch)
-    session_id = client.post("/chat/sessions", json={}).json()["id"]
-    png_1x1 = base64.b64encode(b"\x89PNG fake image bytes").decode()
-    response = client.post(
-        f"/chat/sessions/{session_id}/messages",
-        json={"content": "что это?", "image": {"data": png_1x1, "mime_type": "image/png"}},
-    )
-    assert response.status_code == 200
-    assert response.json()["content"] == "answered-image:image/png"
+def test_text_only_web_chat(client, monkeypatch):
+    from unittest.mock import AsyncMock
 
-
-def test_send_message_rejects_bad_image(client, monkeypatch):
     _mock_hermes(monkeypatch)
-    session_id = client.post("/chat/sessions", json={}).json()["id"]
-    assert client.post(
-        f"/chat/sessions/{session_id}/messages",
-        json={"content": "x", "image": {"data": "AAAA", "mime_type": "text/plain"}},
-    ).status_code == 422
-    assert client.post(
-        f"/chat/sessions/{session_id}/messages",
-        json={"content": "x", "image": {"data": "!!!not-base64!!!", "mime_type": "image/png"}},
-    ).status_code == 422
+    prompt = AsyncMock()
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    sid = client.post("/chat/sessions", json={}).json()["id"]
+    path = f"/chat/sessions/{sid}/messages"
+    for field in ("image", "file", "attachments", "document"):
+        data = {field: {"data": "AAAA", "mime_type": "image/png"}}
+        response = client.post(path, json={"content": "test", **data})
+        assert response.status_code == 422
+        assert "AAAA" not in response.text
+        assert client.post("/chat/sessions", json=data).status_code == 422
+    assert client.post(path, files={"file": ("test.pdf", b"%PDF")}).status_code == 415
+    for mime in ("image/png", "application/pdf", "application/octet-stream"):
+        response = client.post(path, content=b"\x89PNG\xff", headers={"content-type": mime})
+        assert response.status_code == 415
+    assert client.post(path, json={"image": {}}).status_code == 422
+    prompt.assert_not_awaited()
 
 
 def test_delete_session(client, monkeypatch):
@@ -123,7 +117,7 @@ def test_two_sessions_are_isolated(client, monkeypatch):
     async def fake_start(session_id):
         return f"hermes-{session_id[:8]}"
 
-    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
+    async def fake_prompt(session_id, hermes_session_id, text):
         seen["prompts"].append((session_id, text))
         return f"answer-{session_id[:8]}", hermes_session_id
 
@@ -139,16 +133,23 @@ def test_two_sessions_are_isolated(client, monkeypatch):
     assert len({item[0] for item in seen["prompts"]}) == 2
 
 
-def test_image_instruction_is_prepended_for_prompts():
-    text = with_image_instruction("опиши")
-    assert text.startswith("К сообщению прикреплено изображение")
-    assert text.endswith("опиши")
+def test_chat_releases_connection_before_model_and_persists_new_binding(client, monkeypatch):
+    from app.routers import chat
 
-
-def test_gif_rejected_even_with_allowed_mime(client, monkeypatch):
     _mock_hermes(monkeypatch)
-    sid = client.post("/chat/sessions", json={}).json()["id"]
-    for mime, header in (("image/gif", b"GIF89a"), ("image/png", b"GIF87a"), ("image/jpeg", b"GIF89a")):
-        image = {"mime_type": mime, "data": base64.b64encode(header).decode()}
-        response = client.post(f"/chat/sessions/{sid}/messages", json={"content": "test", "image": image})
-        assert response.status_code == 422
+    path = "/chat/sessions/" + client.post("/chat/sessions", json={}).json()["id"]
+    original = chat._session_or_404
+    sessions = []
+
+    def lookup(db, sid):
+        sessions.append(db)
+        return original(db, sid)
+
+    async def prompt(sid, hid, text):
+        assert not sessions[-1].in_transaction()
+        return "ok", "replacement"
+
+    monkeypatch.setattr(chat, "_session_or_404", lookup)
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
+    assert client.post(path + "/messages", json={"content": "test"}).status_code == 200
+    assert client.get(path).json()["hermes_session_id"] == "replacement"

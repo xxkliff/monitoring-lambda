@@ -5,6 +5,7 @@ from time import monotonic
 from uuid import UUID
 
 from app import metrics
+from app.state_store import shared_state
 from app.event_logging import report_incident
 from app.config import get_settings
 from app.db import SessionLocal
@@ -36,6 +37,29 @@ class SessionBudgets:
             if oldest.history and oldest.history[-1][0] > now - oldest.window:
                 break
             self.windows.popitem(last=False)
+
+    async def admit(self, session_id: str):
+        sid, epoch, budget = self.before_request(session_id)
+        used = await shared_state.record_token_window(f"{sid}:{epoch}", 0, window=budget.window)
+        if used is not None and used >= budget.window_limit:
+            metrics.TOKEN_BLOCKED.labels(scope="window").inc()
+            report_incident("agent.request.blocked", "token_budget", "high",
+                            budget_scope="window", total_tokens=used, limit=budget.window_limit)
+            raise BudgetExceeded("window")
+        return sid, epoch, budget
+
+    async def settle(self, sid, epoch, budget, incoming, outgoing):
+        tokens = incoming + outgoing
+        incidents = self.charge(sid, epoch, budget, incoming, outgoing)
+        if incidents is None:
+            return
+        used = await shared_state.record_token_window(f"{sid}:{epoch}", tokens, window=budget.window)
+        if (used is not None and used - tokens < budget.window_limit <= used
+                and "window_limit" not in incidents):
+            metrics.TOKEN_EXCEEDED.labels(scope="window").inc()
+            report_incident("agent.token_budget.exceeded", "token_budget", "medium",
+                            budget_scope="window", limit=budget.window_limit, total_tokens=used,
+                            input_tokens=incoming, output_tokens=outgoing)
 
     def before_request(self, session_id: str) -> tuple[UUID, int, TokenBudgetDetector]:
         sid = UUID(session_id)
@@ -69,7 +93,7 @@ class SessionBudgets:
         return sid, epoch, budget
 
     def charge(self, sid: UUID, epoch: int, budget: TokenBudgetDetector,
-               input_delta: int, output_delta: int) -> None:
+               input_delta: int, output_delta: int) -> set[str] | None:
         tokens = input_delta + output_delta
         metrics.TOKENS_PER_TURN.observe(tokens)
         if not tokens:
@@ -97,3 +121,4 @@ class SessionBudgets:
                 budget_scope=scope, limit=getattr(budget, incident), total_tokens=usage[scope],
                 input_tokens=input_delta, output_tokens=output_delta,
             )
+        return incidents

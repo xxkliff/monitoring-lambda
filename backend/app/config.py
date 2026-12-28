@@ -41,7 +41,6 @@ class Settings(BaseSettings):
     embedding_api_key: str | None = None
     embedding_model: str = "bge-m3"
     max_upload_size_bytes: int = 10 * 1024 * 1024
-    max_image_size_bytes: int = 10 * 1024 * 1024
     embedding_dimensions: int = 1024
     official_source_domains: str = "mai.ru,priem.mai.ru"
     official_source_root_urls: str = "https://mai.ru,https://priem.mai.ru"

@@ -197,7 +197,7 @@ def main(win, notices):
         while True:
             role = request("GET", "me")["role"]
             items = [("1", "Состояние сервисов"), ("2", "Алерты Prometheus"), ("3", "Открыть Grafana")]
-            if role in ("analyst", "admin"):
+            if role in ("analyst", "admin", "ops_admin", "superadmin"):
                 items.append(("4", "Последние расследования"))
                 items.append(("5", "Чат с HolmesGPT"))
             items.append(("0", "Завершить сеанс"))

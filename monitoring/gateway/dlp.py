@@ -39,6 +39,6 @@ def redact_secrets(text: str) -> str:
     if not text:
         return text
     redacted = text
-    for category, pattern in _SECRET_PATTERNS:
+    for category, pattern in (*_SECRET_PATTERNS, *_PII_PATTERNS):
         redacted = pattern.sub(f"[REDACTED:{category}]", redacted)
     return redacted

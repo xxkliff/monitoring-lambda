@@ -1,13 +1,11 @@
-"""Optional Redis-backed shared state for multi-replica detector coordination.
-
-When REDIS_URL is unset or Redis is unreachable, callers transparently fall back
-to bounded in-memory state so chat availability is never coupled to Redis.
-"""
-from math import ceil
+"""Optional asynchronous shared windows. Redis owns the clock and atomic updates."""
+import asyncio
 import os
-import time
+from time import monotonic
 from uuid import uuid4
 
+import redis.asyncio as redis
+from redis.exceptions import RedisError
 from prometheus_client import Counter
 
 STATE_FALLBACKS = Counter(
@@ -18,106 +16,113 @@ STATE_FALLBACKS = Counter(
 for _op in ("spam", "active_sessions", "token_window"):
     STATE_FALLBACKS.labels(operation=_op)
 
+# The optional timestamp is only supplied by deterministic tests.
+_WINDOW = """
+local key = KEYS[1]
+local window = tonumber(ARGV[1])
+local clock = redis.call('TIME')
+local now = tonumber(ARGV[2]) or (clock[1] + clock[2] / 1000000)
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+"""
+_SPAM = _WINDOW + """
+local limit, capacity = tonumber(ARGV[3]), tonumber(ARGV[4])
+local count = redis.call('ZCARD', key)
+if capacity > 0 and count >= capacity then
+    local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+    return {0, math.max(1, math.ceil(window - (now - tonumber(oldest[2]))))}
+end
+redis.call('ZADD', key, now, ARGV[5])
+if capacity == 0 and count >= limit then
+    redis.call('ZREMRANGEBYRANK', key, 0, count - limit)
+end
+redis.call('EXPIRE', key, math.ceil(window) + 5)
+return {count == limit - 1 and 1 or 0, 0}
+"""
+_ACTIVE = _WINDOW + """
+if ARGV[3] == 'touch' then
+    redis.call('ZADD', key, now, ARGV[4])
+    redis.call('ZREMRANGEBYRANK', key, 0, -tonumber(ARGV[5]) - 1)
+    redis.call('EXPIRE', key, math.ceil(window) + 30)
+elseif ARGV[3] == 'remove' then
+    redis.call('ZREM', key, ARGV[4])
+end
+return redis.call('ZCARD', key)
+"""
+_TOKENS = _WINDOW + """
+local tokens = tonumber(ARGV[3])
+if tokens > 0 then
+    redis.call('ZADD', key, now, ARGV[3] .. ':' .. ARGV[4])
+    redis.call('EXPIRE', key, math.ceil(window) + 10)
+end
+local total = 0
+for _, item in ipairs(redis.call('ZRANGE', key, 0, -1)) do
+    total = total + tonumber(string.match(item, '^%d+'))
+end
+return total
+"""
+
 
 class SharedStateStore:
     def __init__(self, client=None, url: str | None = None) -> None:
         self._client = client
         self._url = url if url is not None else os.getenv("REDIS_URL", "").strip()
+        self._retry_at = 0.0
+
+    @property
+    def enabled(self):
+        return self._client is not None or bool(self._url)
 
     def _get_client(self):
-        if self._client is not None:
-            return self._client
-        if not self._url:
-            return None
-        import redis
-
-        self._client = redis.Redis.from_url(
-            self._url,
-            socket_connect_timeout=0.5,
-            socket_timeout=0.5,
-            decode_responses=True,
-        )
+        if self._client is None and self._url:
+            self._client = redis.Redis.from_url(
+                self._url, socket_connect_timeout=0.5, socket_timeout=0.5,
+                max_connections=50, decode_responses=True,
+            )
         return self._client
 
-    def record_sliding_window(
-        self,
-        namespace: str,
-        session_id: str,
-        *,
-        window: float,
-        limit: int,
-        capacity: int | None,
-        now: float | None = None,
+    async def close(self):
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+        self._retry_at = 0.0
+
+    async def _run(self, operation, script, key, window, now, *args):
+        if not self.enabled:
+            return None
+        if monotonic() >= self._retry_at:
+            try:
+                client = self._get_client()
+                return await asyncio.wait_for(
+                    client.eval(script, 1, key, window, "" if now is None else now, *args),
+                    timeout=0.6,
+                )
+            except (RedisError, OSError, ValueError):
+                self._retry_at = monotonic() + 2
+        STATE_FALLBACKS.labels(operation=operation).inc()
+        return None
+
+    async def record_sliding_window(
+        self, namespace: str, session_id: str, *, window: float, limit: int,
+        capacity: int | None, now: float | None = None,
     ) -> tuple[bool, int] | None:
-        client = self._get_client()
-        if client is None:
+        result = await self._run("spam", _SPAM, f"mai:{namespace}:{session_id}",
+                                 window, now, limit, capacity or 0, uuid4().hex)
+        if result is None:
             return None
-        ts = time.time() if now is None else now
-        redis_key = f"mai:{namespace}:{session_id}"
-        cutoff = ts - window
-        try:
-            pipe = client.pipeline()
-            pipe.zremrangebyscore(redis_key, "-inf", cutoff)
-            pipe.zcard(redis_key)
-            pipe.zrange(redis_key, 0, 0, withscores=True)
-            _, count, oldest = pipe.execute()
+        return bool(result[0]), int(result[1])
 
-            if capacity is not None and count >= capacity:
-                oldest_ts = oldest[0][1] if oldest else ts
-                return False, max(1, ceil(window - (ts - oldest_ts)))
-
-            crossed = count == limit - 1
-            member = f"{ts:.6f}:{uuid4().hex[:8]}"
-            pipe = client.pipeline()
-            pipe.zadd(redis_key, {member: ts})
-            pipe.expire(redis_key, max(1, int(ceil(window)) + 5))
-            pipe.execute()
-            return crossed, 0
-        except Exception:
-            STATE_FALLBACKS.labels(operation="spam").inc()
-            return None
-
-    def touch_active_session(
-        self, channel: str, session_id: str, *, ttl: float = 300.0, now: float | None = None
+    async def touch_active_session(
+        self, channel: str, session_id: str, *, ttl: float = 300.0,
+        now: float | None = None, action: str = "touch", max_sessions: int = 10_000,
     ) -> int | None:
-        client = self._get_client()
-        if client is None:
-            return None
-        ts = time.time() if now is None else now
-        redis_key = f"mai:active_sessions:{channel}"
-        try:
-            pipe = client.pipeline()
-            pipe.zremrangebyscore(redis_key, "-inf", ts - ttl)
-            pipe.zadd(redis_key, {session_id: ts})
-            pipe.zcard(redis_key)
-            pipe.expire(redis_key, max(1, int(ceil(ttl)) + 30))
-            _, _, count, _ = pipe.execute()
-            return int(count)
-        except Exception:
-            STATE_FALLBACKS.labels(operation="active_sessions").inc()
-            return None
+        return await self._run("active_sessions", _ACTIVE, f"mai:active_sessions:{channel}",
+                               ttl, now, action, session_id, max_sessions)
 
-    def record_token_window(
-        self, session_key: str, tokens: int, *, window: float = 60.0, now: float | None = None
+    async def record_token_window(
+        self, session_key: str, tokens: int, *, window: float = 60.0, now: float | None = None,
     ) -> int | None:
-        client = self._get_client()
-        if client is None:
-            return None
-        ts = time.time() if now is None else now
-        redis_key = f"mai:token_window:{session_key}"
-        try:
-            pipe = client.pipeline()
-            pipe.zremrangebyscore(redis_key, "-inf", ts - window)
-            if tokens > 0:
-                pipe.zadd(redis_key, {f"{tokens}:{uuid4().hex[:8]}": ts})
-            pipe.zrange(redis_key, 0, -1)
-            pipe.expire(redis_key, max(1, int(ceil(window)) + 10))
-            results = pipe.execute()
-            entries = results[2] if tokens > 0 else results[1]
-            return sum(int(str(item).split(":", 1)[0]) for item in entries)
-        except Exception:
-            STATE_FALLBACKS.labels(operation="token_window").inc()
-            return None
+        return await self._run("token_window", _TOKENS, f"mai:token_window:{session_key}",
+                               window, now, tokens, uuid4().hex)
 
 
 shared_state = SharedStateStore()

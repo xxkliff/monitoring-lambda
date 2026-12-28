@@ -146,6 +146,16 @@ loki.process "keycloak" {
     selector = `{service="mai-keycloak"} !~ "org\\.keycloak\\.events|type=.*LOGIN|operationType="`
     action   = "drop"
   }
+  stage.regex {
+    expression = "(?:type|operationType)=[^A-Z]*(?P<kind>[A-Z_]+)"
+  }
+  stage.template {
+    source = "safe_event"
+    template = "Keycloak event {{ .kind }}"
+  }
+  stage.output {
+    source = "safe_event"
+  }
   stage.label_keep {
     values = ["service"]
   }

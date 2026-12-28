@@ -60,3 +60,18 @@ class ConfigTests(unittest.TestCase):
                 apply("PROFILE=development")
             self.assertEqual(old, (c.OUT / "active.json").read_text())
             self.assertEqual(deploy.call_args.args[0], deploy.call_args_list[0].args[0])
+
+    def test_rollback_does_not_restore_obsolete_rules(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(c, "OUT", Path(folder)), patch.object(c, "deploy") as deploy:
+            for name in ("Old", "New"):
+                path = c.OUT / "stage"
+                path.mkdir()
+                for file in c.FILES:
+                    (path / file).write_text("- alert: " + name)
+                if name == "Old":
+                    c.apply(path, c.settings(""), True)
+                else:
+                    deploy.side_effect = [OSError(), None]
+                    with self.assertRaises(OSError):
+                        c.apply(path, c.settings(""), True)
+                    self.assertEqual(deploy.call_args.args[0], deploy.call_args_list[1].args[0])

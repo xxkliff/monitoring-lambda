@@ -1,105 +1,82 @@
-"""Tests for optional Redis shared state across multiple backend replicas and graceful fallback."""
-import unittest
+"""Run with TEST_REDIS_URL pointing to an isolated Redis, never the application DB."""
+import asyncio
+import os
+from uuid import uuid4
+from unittest.mock import AsyncMock
 
+import pytest
+from redis.exceptions import ConnectionError
+
+from app import active_sessions, session_budgets
+from app.db import SessionLocal
 from app.detectors.spam import SpamDetector
+from app.models import AgentSession
 from app.state_store import SharedStateStore
 
 
-class _InMemoryPipeline:
-    def __init__(self, store: dict[str, dict[str, float]]) -> None:
-        self._store = store
-        self._ops: list = []
-
-    def zremrangebyscore(self, key: str, min_score, max_score: float):
-        def _op():
-            zset = self._store.setdefault(key, {})
-            removed = [m for m, s in zset.items() if s <= max_score]
-            for m in removed:
-                del zset[m]
-            return len(removed)
-        self._ops.append(_op)
-        return self
-
-    def zcard(self, key: str):
-        self._ops.append(lambda: len(self._store.get(key, {})))
-        return self
-
-    def zrange(self, key: str, start: int, end: int, *, withscores: bool = False):
-        def _op():
-            items = sorted(self._store.get(key, {}).items(), key=lambda kv: (kv[1], kv[0]))
-            stop = None if end == -1 else end + 1
-            sliced = items[start:stop]
-            return sliced if withscores else [m for m, _ in sliced]
-        self._ops.append(_op)
-        return self
-
-    def zadd(self, key: str, mapping: dict[str, float]):
-        def _op():
-            zset = self._store.setdefault(key, {})
-            zset.update(mapping)
-            return len(mapping)
-        self._ops.append(_op)
-        return self
-
-    def expire(self, key: str, seconds: int):
-        self._ops.append(lambda: True)
-        return self
-
-    def execute(self):
-        return [op() for op in self._ops]
+def test_graceful_fallback_and_cooldown():
+    async def run():
+        client = AsyncMock()
+        client.eval.side_effect = ConnectionError("offline")
+        store = SharedStateStore(client=client)
+        detector = SpamDetector(limit=2, capacity=3, store=store)
+        assert await detector.record_shared("s") == (False, 0)
+        assert await detector.record_shared("s") == (True, 0)
+        assert await detector.record_shared("s") == (False, 0)
+        assert (await detector.record_shared("s"))[1] >= 1
+        assert client.eval.await_count == 1
+        await store.close()
+        client.aclose.assert_awaited_once()
+    asyncio.run(run())
 
 
-class _InMemoryRedis:
-    def __init__(self) -> None:
-        self._store: dict[str, dict[str, float]] = {}
-
-    def pipeline(self) -> _InMemoryPipeline:
-        return _InMemoryPipeline(self._store)
-
-
-class _BrokenRedis:
-    def pipeline(self):
-        raise ConnectionError("redis unreachable")
+def test_disabled_store():
+    async def run():
+        store = SharedStateStore(url="")
+        assert await store.touch_active_session("web", "s") is None
+        assert await store.record_token_window("s", 10) is None
+    asyncio.run(run())
 
 
-class TestRedisSharedState(unittest.TestCase):
-    def test_shared_spam_and_rate_limit_across_two_replicas(self):
-        shared_redis = _InMemoryRedis()
-        store_a = SharedStateStore(client=shared_redis)
-        store_b = SharedStateStore(client=shared_redis)
+@pytest.mark.skipif(not os.getenv("TEST_REDIS_URL"), reason="requires isolated Redis")
+def test_two_redis_clients(monkeypatch):
+    async def run():
+        a, b = [SharedStateStore(url=os.environ["TEST_REDIS_URL"]) for _ in range(2)]
+        key = uuid4().hex
+        try:
+            replicas = [SpamDetector(limit=3, capacity=5, store=s) for s in (a, b)]
+            results = await asyncio.gather(*(replicas[i % 2].record_shared(key) for i in range(30)))
+            assert sum(crossed for crossed, _ in results) == 1
+            assert sum(delay > 0 for _, delay in results) == 25
+            assert await a.touch_active_session(key, "a", ttl=60, now=100) == 1
+            assert await b.touch_active_session(key, "b", ttl=60, now=110) == 2
+            assert await a.touch_active_session(key, "c", ttl=60, now=165) == 2
+            assert await b.touch_active_session(key, "c", ttl=60, now=165, action="remove") == 1
+            assert await a.touch_active_session(key, "", ttl=60, now=170, action="cleanup") == 0
+            assert await a.record_token_window(key, 1000, now=100) == 1000
+            assert await b.record_token_window(key, 2500, now=120) == 3500
+            assert await a.record_token_window(key, 500, now=165) == 3000
+            assert await b.record_token_window(key, 0, now=225) == 0
 
-        replica_a = SpamDetector(limit=3, window=60, capacity=5, store=store_a)
-        replica_b = SpamDetector(limit=3, window=60, capacity=5, store=store_b)
+            monkeypatch.setattr(active_sessions, "shared_state", a)
+            tracker = active_sessions.ActiveSessionTracker("web")
+            tracker.channel = key
+            await tracker.update("touch", "demo")
+            assert await b.touch_active_session(key, "", action="cleanup", ttl=300) == 1
+            await tracker.update("remove", "demo")
 
-        # Interleave messages across two replicas for the same session.
-        self.assertEqual(replica_a.record("s1"), (False, 0))
-        self.assertEqual(replica_b.record("s1"), (False, 0))
-        # 3rd message crosses spam threshold across replicas.
-        self.assertEqual(replica_a.record("s1"), (True, 0))
-        self.assertEqual(replica_b.record("s1"), (False, 0))
-        self.assertEqual(replica_a.record("s1"), (False, 0))
-        # 6th message exceeds capacity=5 and is rate-limited.
-        crossed, retry_after = replica_b.record("s1")
-        self.assertFalse(crossed)
-        self.assertGreaterEqual(retry_after, 1)
-
-    def test_active_sessions_and_token_window_in_redis(self):
-        store = SharedStateStore(client=_InMemoryRedis())
-        self.assertEqual(store.touch_active_session("web", "s1", ttl=60, now=100.0), 1)
-        self.assertEqual(store.touch_active_session("web", "s2", ttl=60, now=110.0), 2)
-        self.assertEqual(store.touch_active_session("web", "s3", ttl=60, now=165.0), 2)
-
-        self.assertEqual(store.record_token_window("s1:0", 1000, window=60, now=100.0), 1000)
-        self.assertEqual(store.record_token_window("s1:0", 2500, window=60, now=120.0), 3500)
-        self.assertEqual(store.record_token_window("s1:0", 500, window=60, now=165.0), 3000)
-
-    def test_graceful_fallback_to_memory_when_redis_fails(self):
-        broken_store = SharedStateStore(client=_BrokenRedis())
-        detector = SpamDetector(limit=2, window=60, capacity=3, store=broken_store)
-        # Must seamlessly fall back to local memory without raising.
-        self.assertEqual(detector.record("s-fallback"), (False, 0))
-        self.assertEqual(detector.record("s-fallback"), (True, 0))
-        self.assertEqual(detector.record("s-fallback"), (False, 0))
-        crossed, retry_after = detector.record("s-fallback")
-        self.assertFalse(crossed)
-        self.assertGreaterEqual(retry_after, 1)
+            sid = uuid4()
+            with SessionLocal.begin() as db:
+                db.add(AgentSession(id=sid, source="web", hermes_session_id="test"))
+            monkeypatch.setattr(session_budgets, "shared_state", a)
+            first = session_budgets.SessionBudgets()
+            ticket = await first.admit(str(sid))
+            limit = ticket[2].window_limit
+            await first.settle(*ticket, limit, 0)
+            monkeypatch.setattr(session_budgets, "shared_state", b)
+            with pytest.raises(session_budgets.BudgetExceeded) as exc:
+                await session_budgets.SessionBudgets().admit(str(sid))
+            assert exc.value.scope == "window"
+        finally:
+            await asyncio.gather(a.close(), b.close())
+    asyncio.run(run())

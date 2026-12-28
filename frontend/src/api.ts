@@ -55,11 +55,6 @@ export type ChatMessage = {
   content: string;
 };
 
-export type ImagePayload = {
-  data: string;
-  mime_type: string;
-};
-
 export const createChatSession = (): Promise<WebSession> =>
   apiRequest<WebSession>("/chat/sessions", {
     method: "POST",
@@ -71,12 +66,11 @@ export const getChatMessages = (id: string): Promise<ChatMessage[]> =>
 
 export const sendChatMessage = (
   id: string,
-  content: string,
-  image?: ImagePayload
+  content: string
 ): Promise<ChatMessage> =>
   apiRequest<ChatMessage>(`/chat/sessions/${id}/messages`, {
     method: "POST",
-    body: JSON.stringify({ content, image })
+    body: JSON.stringify({ content })
   });
 
 export const deleteChatSession = (id: string): Promise<void> =>
