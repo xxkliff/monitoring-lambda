@@ -87,3 +87,25 @@ groups:
         for: 1m
         labels: {severity: warning}
         annotations: {summary: "Too many concurrent HTTP requests"}
+      - alert: MaiToolErrorRate
+        expr: |
+          (increase(mai_tool_errors_total{job="mai-agent"}[5m])
+          / clamp_min(increase(mai_tool_calls_total{job="mai-agent"}[5m]), 1) > 0.10)
+          and increase(mai_tool_calls_total{job="mai-agent"}[5m]) >= 30
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Hermes tool error ratio above 10 percent"}
+      - alert: MaiModerationDegraded
+        expr: |
+          (sum by (channel) (increase(mai_moderation_total{job="mai-agent",result=~"error|limited"}[10m]))
+          / clamp_min(sum by (channel) (increase(mai_moderation_total{job="mai-agent"}[10m])), 1) > 0.10)
+          and sum by (channel) (increase(mai_moderation_total{job="mai-agent"}[10m])) >= 50
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Text moderation error or queue limit ratio above 10 percent"}
+      - alert: MaiContainerHighMemory
+        expr: |
+          container_memory_working_set_bytes{name!=""} / 1073741824 > 1.5
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Container memory usage above 1.5 GiB"}

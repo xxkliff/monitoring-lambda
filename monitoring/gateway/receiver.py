@@ -17,6 +17,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 DB = os.getenv("INCIDENT_DB", "/data/events.db")
 MAX_BODY_BYTES = 262_144
 NAMES = {"MaiLLMHighLatency", "MaiLLMErrorRate", "MaiLLMUnavailable", "MaiHTTPHighLatency", "MaiHTTPOverload",
+         "MaiToolErrorRate", "MaiModerationDegraded", "MaiContainerHighMemory",
          "MaiAgentDown", "MaiTrafficSpike", "MaiHighErrorRate", "MaiToolLoop", "MaiChatRateLimited",
          "MaiTokenBudgetExceeded", "MaiSessionTerminated"}
 AI = os.getenv("AUTO_INVESTIGATE") == "1"

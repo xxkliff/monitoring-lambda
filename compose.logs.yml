@@ -52,10 +52,11 @@ services:
     networks:
       - monitoring
     image: grafana/loki:3.7.11
-    command: ["-config.file=/etc/loki/local-config.yaml", "-reporting.enabled=false"]
+    command: ["-config.file=/etc/loki/loki-config.yaml", "-reporting.enabled=false"]
     ports:
       - "127.0.0.1:${LOKI_PORT:-3100}:3100"
     volumes:
+      - ./observability/loki-config.yaml:/etc/loki/loki-config.yaml:ro
       - loki_data:/loki
 
 volumes:
