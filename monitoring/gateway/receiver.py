@@ -90,7 +90,7 @@ def worker():
         summary = json.dumps(counts)
         state = "metrics_only"
         if AI and time.monotonic() >= next_ai:
-            next_ai = time.monotonic() + 300
+            next_ai = time.monotonic() + int(os.getenv("AI_INVESTIGATION_COOLDOWN", "300"))
             try:
                 summary = investigate(name, counts)
                 state = "analyzed"

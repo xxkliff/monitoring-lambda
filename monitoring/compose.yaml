@@ -5,7 +5,7 @@ services:
     command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address="]
     restart: unless-stopped
     volumes:
-      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${ALERT_DIR:-.}/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - alert_data:/alertmanager
   receiver:
     image: mai-agent-backend:latest
@@ -14,6 +14,7 @@ services:
     restart: unless-stopped
     networks: [default, monitoring]
     environment:
+      AI_INVESTIGATION_COOLDOWN: ${AI_INVESTIGATION_COOLDOWN:-300}
       AUTO_INVESTIGATE: ${AUTO_INVESTIGATE:-0}
     volumes:
       - ./gateway:/gateway:ro
@@ -56,7 +57,7 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./detectors.rules.yml:/etc/prometheus/detectors.rules.yml:ro
+      - ${ALERT_DIR:-.}/detectors.rules.yml:/etc/prometheus/detectors.rules.yml:ro
       - prometheus_data:/prometheus
   grafana:
     networks:
