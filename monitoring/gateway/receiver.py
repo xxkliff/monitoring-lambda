@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import sqlite3
+import dlp
 import threading
 import time
 from collections import deque
@@ -38,12 +39,9 @@ def receiver_token() -> str:
 
 
 def _require_auth(request: Request) -> None:
-    configured = bool(os.getenv("RECEIVER_TOKEN_FILE") or os.getenv("RECEIVER_TOKEN"))
-    if not configured:
-        return
     token = receiver_token()
     header = request.headers.get("authorization", "")
-    if not token or not secrets.compare_digest(header, "Bearer " + token):
+    if not token or not header.isascii() or not secrets.compare_digest(header, "Bearer " + token):
         raise HTTPException(401, "Unauthorized alert webhook")
 
 
@@ -172,7 +170,7 @@ def worker():
             next_ai = now + int(os.getenv("AI_INVESTIGATION_COOLDOWN", "300"))
             ai_history.append(now)
             try:
-                summary = investigate(name, counts)
+                summary = dlp.redact_secrets(investigate(name, counts))
                 state = "analyzed"
             except Exception:
                 state = "ai_unavailable"

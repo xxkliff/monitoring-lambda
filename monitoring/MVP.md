@@ -7,6 +7,9 @@
 
 ## Повторный запуск
 
+С версии 0.2.1 агент открывается по https://localhost:8443 с локальным самоподписанным сертификатом. Порт 8088 перенаправляет на HTTPS. Порты 8000 и 5173 при таком запуске не публикуются.
+Перед первым обновлением существующего realm можно посмотреть изменения командой `python3 monitoring/access/keycloak/register.py --preview`. Скрипт запуска применяет миграцию без назначения ролей сотрудникам.
+
 Из корня подготовленного проекта выполните `bash monitoring/start-mvp.sh`,
 затем `bash monitoring/access/login.sh`. Если стенд работает, достаточно второй команды.
 Ключи читаются из ~/.config/mai-monitoring/secrets. Скрипт не извлекает их
@@ -41,6 +44,7 @@ read -rsp 'API МАИ: ' LLM_API_KEY; echo
 export LLM_API_KEY MAI_API_KEY="$LLM_API_KEY"
 python3 monitoring/runtime.py --bootstrap
 unset LLM_API_KEY MAI_API_KEY
+docker network inspect mai-scrape >/dev/null 2>&1 || docker network create mai-scrape
 docker network inspect monitoring >/dev/null 2>&1 || docker network create monitoring
 docker compose -f docker-compose.yml -f compose.logs.yml -f compose.private.yaml up -d --build
 bash monitoring/access/keycloak/start.sh
@@ -49,7 +53,7 @@ python3 monitoring/access/keycloak/grafana.py
 python3 -m venv ~/.local/share/mai-monitoring/venv
 ~/.local/share/mai-monitoring/venv/bin/python -m pip install 'httpx>=0.28,<1'
 cd monitoring
-docker compose -f compose.yaml -f compose.access.yaml -f compose.private.yaml up -d --wait alertmanager receiver prometheus grafana access-api
+docker compose -f compose.yaml -f compose.access.yaml -f compose.private.yaml up -d --wait grafana
 # Введите пароль администратора Grafana. Только для нового тома он хранится
 # в ~/.config/mai-monitoring/secrets/grafana_bootstrap
 python3 holmes/setup_grafana.py
@@ -72,13 +76,13 @@ issuer должен быть http://localhost:8080/realms/mai-monitoring.
 После изменения прав обновите сеанс. Выход через 0. Старый скрипт
 monitoring.sh с группами Linux остаётся отдельным прототипом.
 Viewer получает состояние и алерты, analyst и admin также получают отчёты.
-Записи доступа смотрите в логах access-api. Пункт 3 открывает Grafana в системном браузере через Keycloak SSO. Для входа нужен email в профиле. Роли analyst и viewer получают Viewer, admin получает Admin организации. Секрет клиента хранится вне репозитория в ~/.config/mai-monitoring/secrets/grafana_oidc. После входа выход через 0, Esc или Ctrl+C завершает сеанс Keycloak и открывает http://localhost:3000/logout в системном браузере. Это закрывает текущую сессию Grafana в этом профиле, даже если там открыт другой аккаунт. Для других профилей или устройств выполните выход отдельно. При аварийном завершении процесса выход не гарантирован.
+Записи доступа смотрите в логах access-api. Пункт 3 открывает Grafana в системном браузере через Keycloak SSO. Для входа нужен email в профиле. Права Grafana определяются сопоставлением ролей OIDC. Роли консоли ops_admin и superadmin назначаются отдельно. Секрет клиента хранится вне репозитория в ~/.config/mai-monitoring/secrets/grafana_oidc. После входа выход через 0, Esc или Ctrl+C завершает сеанс Keycloak и открывает http://localhost:3000/logout в системном браузере. Это закрывает текущую сессию Grafana в этом профиле, даже если там открыт другой аккаунт. Для других профилей или устройств выполните выход отдельно. При аварийном завершении процесса выход не гарантирован.
 
 Дашборды на http://localhost:3000 в папке MAI показывают обзор, состояние
 защиты и журнал. Для журнала нужен подключённый Loki. Активные алерты доступны в пункте 2. Пустой журнал возможен до
 первого инцидента. Для тестов правил без расходов модели запустите из monitoring
 `docker compose exec -T prometheus promtool check config /etc/prometheus/prometheus.yml`
-и `docker run --rm --network none -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus --entrypoint /bin/promtool prom/prometheus:latest test rules detectors.test.yml alerts.test.yml performance.test.yml`.
+и `docker run --rm --network none -v "$PWD:/etc/prometheus:ro" -w /etc/prometheus --entrypoint /bin/promtool prom/prometheus:latest test rules detectors.test.yml alerts.test.yml performance.test.yml resources.test.yml`.
 
 ## Расследования
 

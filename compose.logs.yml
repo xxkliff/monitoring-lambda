@@ -16,7 +16,7 @@ services:
       EXEC: 0
       GRPC: 0
       IMAGES: 0
-      NETWORKS: 0
+      NETWORKS: 1
       NODES: 0
       PLUGINS: 0
       SECRETS: 0

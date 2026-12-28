@@ -8,6 +8,18 @@ scrape_configs:
     scrape_interval: 30s
     static_configs:
       - targets: ["cadvisor:8080"]
+    metric_relabel_configs:
+      # Docker Desktop exposes cgroup IDs without Docker names.
+      - source_labels: [name, id]
+        regex: ';.*/(docker-|docker/)([a-f0-9]{12})[a-f0-9]{52}(\.scope)?'
+        target_label: name
+        replacement: 'docker-$2'
+  - job_name: access-api
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/access_metrics
+    static_configs:
+      - targets: ["access-api:8100"]
   - job_name: mai-agent
     scrape_interval: 30s
     metrics_path: /metrics

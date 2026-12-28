@@ -13,15 +13,23 @@ def get(url, headers=None):
         return json.load(r)
 
 
-prom = get("http://prometheus:9090/api/v1/query?query=up")
+prom = get("http://holmes-proxy:8082/prometheus/api/v1/query?query=up")
 assert prom["status"] == "success" and prom["data"]["result"], "Prometheus has no up metrics"
 print("Prometheus: OK, up series:", len(prom["data"]["result"]))
-headers = {"Authorization": "Bearer " + os.environ["GRAFANA_API_KEY"]}
-dashboards = get("http://grafana:3000/api/search?type=dash-db", headers)
+import socket
+assert not os.getenv("GRAFANA_API_KEY") and not os.path.exists("/run/secrets/grafana_api_key")
+for host in ("prometheus", "grafana", "loki"):
+    try:
+        socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        continue
+    raise RuntimeError("Unexpected direct service discovery: " + host)
+headers = {"Authorization": "Bearer " + os.environ["HOLMES_PROXY_TOKEN"]}
+dashboards = get("http://holmes-proxy:8082/grafana/api/search?type=dash-db", headers)
 assert isinstance(dashboards, list)
 print("Grafana: OK, visible dashboards:", len(dashboards))
 if dashboards:
-    get("http://grafana:3000/api/dashboards/uid/" + dashboards[0]["uid"], headers)
+    get("http://holmes-proxy:8082/grafana/api/dashboards/uid/" + dashboards[0]["uid"], headers)
     print("Grafana dashboard read: OK")
 get("http://localhost:5050/healthz")
 info = get("http://localhost:5050/api/info?detail=full")

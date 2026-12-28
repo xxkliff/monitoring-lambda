@@ -138,8 +138,18 @@ def apply(path, cfg, full):
         tmp.replace(current)
     except (OSError, subprocess.CalledProcessError, KeyboardInterrupt):
         if previous:
-            print("Restoring previous alert configuration")
-            deploy(previous)
+            old = OUT / Path(previous["ALERT_DIR"]).name / FILES[0]
+            def rules(file):
+                return set(re.findall(r"- alert: (\w+)", file.read_text()))
+            if old.is_file() and rules(old) == rules(dest / FILES[0]):
+                print("Restoring previous alert configuration")
+                try:
+                    deploy(previous)
+                except (OSError, subprocess.CalledProcessError) as rollback:
+                    print(f"Rollback failed: {rollback}")
+            else:
+                print("Previous rules incompatible with receiver. Keeping the new rule set.")
+                deploy(params)
         raise
 
 

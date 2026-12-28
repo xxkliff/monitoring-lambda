@@ -1,5 +1,6 @@
 """Local console API. A verified Keycloak access token is required for every operation."""
 import json
+import secrets
 import os
 from hashlib import sha256
 from pathlib import Path
@@ -34,14 +35,12 @@ def _is_revoked(subject: str, issued_at: int | float) -> bool:
     if not path:
         return False
     p = Path(path)
-    if not p.is_file():
-        return False
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict):
-        return False
+        raise HTTPException(503, "Revocation store unavailable") from None
+    if not isinstance(data, dict) or any(type(v) is not int or v < 0 for v in data.values()):
+        raise HTTPException(503, "Invalid revocation data")
     cutoff = data.get(subject)
     return isinstance(cutoff, (int, float)) and issued_at <= cutoff
 
@@ -61,6 +60,8 @@ def identity(header):
     if _is_revoked(claims["sub"], claims["iat"]):
         raise HTTPException(401, "Access token revoked")
     roles = claims.get("monitoring_roles", [])
+    if not isinstance(roles, list):
+        raise HTTPException(403, "Invalid roles")
     role = next((r for r in ROLE_PRIORITY if r in roles), None)
     if not role:
         raise HTTPException(403, "Monitoring role required")
@@ -68,7 +69,15 @@ def identity(header):
 
 
 @app.get("/metrics", include_in_schema=False)
-def metrics_endpoint() -> Response:
+def metrics_endpoint(request: Request) -> Response:
+    try:
+        token = Path(os.environ["METRICS_TOKEN_FILE"]).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError, KeyError):
+        token = ""
+    headers = request.headers.getlist("authorization")
+    if (len(token) < 32 or len(headers) != 1 or not headers[0].isascii()
+            or not secrets.compare_digest(headers[0], "Bearer " + token)):
+        raise HTTPException(401, "Metrics token required")
     return Response(content=generate_latest(), headers={"Content-Type": CONTENT_TYPE_LATEST})
 
 

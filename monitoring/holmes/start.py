@@ -21,7 +21,8 @@ def mai_auth(request):
 
 
 def load_credentials():
-    for name in ("GRAFANA_API_KEY", "MAI_API_KEY"):
+    os.environ["HOLMES_PROXY_TOKEN"] = Path("/run/secrets/holmes_proxy_token").read_text().strip()
+    for name in ("MAI_API_KEY",):
         if path := os.getenv(name + "_FILE"):
             value = Path(path).read_text().strip()
             if not value:
@@ -41,7 +42,7 @@ def check_policy():
         raise RuntimeError("Unexpected monitoring tool endpoint")
     with httpx.Client(trust_env=False, timeout=8) as client:
         response = client.get("http://holmes-proxy:8082/grafana/api/access-control/user/permissions",
-                              headers={"Authorization": "Bearer " + os.environ["GRAFANA_API_KEY"]})
+                              headers={"Authorization": "Bearer " + os.environ["HOLMES_PROXY_TOKEN"]})
         response.raise_for_status()
         permissions = response.json()
         if "dashboards:read" not in permissions or any(
