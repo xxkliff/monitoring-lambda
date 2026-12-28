@@ -87,9 +87,10 @@ jobs:
 
       - name: Check Alertmanager configuration
         run: |
+          printf 'ci-dummy-receiver-token-0123456789abcdef' > /tmp/ci_receiver_token
           docker run --rm --network none \
             -v "$PWD/monitoring:/config:ro" \
-            -v /dev/null:/run/secrets/receiver_token:ro \
+            -v /tmp/ci_receiver_token:/run/secrets/receiver_token:ro \
             --entrypoint /bin/amtool prom/alertmanager:v0.28.1 \
             check-config /config/alertmanager.yml
 
@@ -144,8 +145,10 @@ jobs:
           POSTGRES_PASSWORD: ci_placeholder_password
           COMPOSE_PROJECT_NAME: mai_ci
         run: |
+          cp monitoring/.env.holmes.example monitoring/.env.holmes
           docker compose -f docker-compose.yml -f compose.logs.yml config -q
           docker compose -f monitoring/compose.yaml -f monitoring/compose.access.yaml config -q
+          rm -f monitoring/.env.holmes
 
       - name: Scan working tree for leaked secrets
         run: |

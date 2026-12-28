@@ -13,15 +13,15 @@ class DLPTests(unittest.TestCase):
         )
 
     def test_detects_secrets_and_pii(self):
-        jwt_sample = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue12345"
+        jwt_sample = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue12345"  # gitleaks:allow
         self.assertIn("jwt", dlp.detect_sensitive(f"Проверь токен {jwt_sample}"))
-        self.assertIn("api_key_prefix", dlp.detect_sensitive("Ключ sk-1234567890abcdef1234"))
+        self.assertIn("api_key_prefix", dlp.detect_sensitive("Ключ sk-1234567890abcdef1234"))  # gitleaks:allow
         self.assertIn("email", dlp.detect_sensitive("Абитуриент ivanov@example.com"))
         self.assertIn("ru_phone", dlp.detect_sensitive("Телефон +7 (999) 123-45-67"))
         self.assertIn("snils", dlp.detect_sensitive("СНИЛС 123-456-789 01"))
 
     def test_redacts_secrets_in_output(self):
-        text = "Found Bearer abcdef1234567890abcdef in trace"
+        text = "Found Bearer abcdef1234567890abcdef in trace"  # gitleaks:allow
         redacted = dlp.redact_secrets(text)
         self.assertNotIn("abcdef1234567890abcdef", redacted)
         self.assertIn("[REDACTED:bearer_token]", redacted)
