@@ -5,6 +5,12 @@ toolsets:
     enabled: true
     config:
       prometheus_url: http://holmes-proxy:8082/prometheus
+  grafana/loki:
+    enabled: true
+    config:
+      api_url: http://holmes-proxy:8082
+      additional_headers:
+        Authorization: "Bearer {{ env.HOLMES_PROXY_TOKEN }}"
   grafana/dashboards:
     enabled: true
     config:

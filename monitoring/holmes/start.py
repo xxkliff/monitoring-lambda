@@ -34,10 +34,11 @@ def check_policy():
     import yaml
     cfg = yaml.safe_load(Path("/root/.holmes/config.yaml").read_text())["toolsets"]
     enabled = {name for name, settings in cfg.items() if settings.get("enabled")}
-    if enabled != {"prometheus/metrics", "grafana/dashboards"}:
+    if enabled != {"prometheus/metrics", "grafana/dashboards", "grafana/loki"}:
         raise RuntimeError("Unexpected enabled toolsets")
     grafana = cfg["grafana/dashboards"]["config"]
-    if (grafana["api_url"] != "http://holmes-proxy:8082/grafana" or grafana["enable_rendering"]
+    if (cfg["grafana/loki"]["config"]["api_url"] != "http://holmes-proxy:8082"
+            or grafana["api_url"] != "http://holmes-proxy:8082/grafana" or grafana["enable_rendering"]
             or cfg["prometheus/metrics"]["config"]["prometheus_url"] != "http://holmes-proxy:8082/prometheus"):
         raise RuntimeError("Unexpected monitoring tool endpoint")
     with httpx.Client(trust_env=False, timeout=8) as client:

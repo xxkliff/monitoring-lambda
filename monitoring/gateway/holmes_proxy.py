@@ -1,10 +1,12 @@
 """Read-only sanitizing proxy between HolmesGPT and Prometheus/Grafana.
 
 Enforces data minimization at the network/API boundary so HolmesGPT can only read
-allowlisted aggregate metrics and allowlisted dashboard definitions — never Loki,
+allowlisted aggregate metrics and allowlisted dashboard definitions and projected moderation events — never
 raw logs, datasource credentials, user directories, or arbitrary high-cardinality series.
 """
 import secrets
+import hmac
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import os
@@ -166,26 +168,13 @@ async def proxy_prometheus(path: str, request: Request) -> Response:
 @app.api_route("/grafana/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
 async def proxy_grafana(path: str, request: Request) -> Response:
     validate_grafana_path(path, request.method)
-    try:
-        expected = Path("/run/secrets/holmes_proxy_token").read_text().strip()
-    except OSError:
-        raise HTTPException(503, "Proxy auth unavailable") from None
-    header = request.headers.get("authorization", "")
-    if len(expected) < 32 or not header.isascii() or not secrets.compare_digest(header, "Bearer " + expected):
-        raise HTTPException(401, "Proxy authentication required")
+    require_token(request)
     clean = "/" + path.lstrip("/")
     params = dict(request.query_params)
     if clean == "/api/search":
         params["type"] = "dash-db"
 
-    try:
-        key = Path(os.environ["GRAFANA_API_KEY_FILE"]).read_text().strip()
-    except (KeyError, OSError, UnicodeError):
-        raise HTTPException(503, "Dashboard credential unavailable") from None
-    if not key:
-        raise HTTPException(503, "Dashboard credential unavailable")
-    headers = {"Authorization": "Bearer " + key}
-
+    headers = grafana_headers()
     upstream = f"{GRAFANA_URL}{clean}"
     if params:
         upstream = f"{upstream}?{urlencode(params)}"
@@ -214,3 +203,91 @@ async def proxy_grafana(path: str, request: Request) -> Response:
         status_code=resp.status_code,
         media_type=resp.headers.get("content-type", "application/json"),
     )
+
+
+def require_token(request: Request):
+    try:
+        expected = Path("/run/secrets/holmes_proxy_token").read_text().strip()
+    except OSError:
+        raise HTTPException(503, "Proxy auth unavailable") from None
+    header = request.headers.get("authorization", "")
+    if len(expected) < 32 or not header.isascii() or not secrets.compare_digest(header, "Bearer " + expected):
+        raise HTTPException(401, "Proxy authentication required")
+
+
+def grafana_headers():
+    try:
+        key = Path(os.environ["GRAFANA_API_KEY_FILE"]).read_text().strip()
+    except (KeyError, OSError, UnicodeError):
+        raise HTTPException(503, "Dashboard credential unavailable") from None
+    if not key:
+        raise HTTPException(503, "Dashboard credential unavailable")
+    return {"Authorization": "Bearer " + key}
+
+
+# Ephemeral key, local to the single proxy worker. Restart breaks linkability.
+_ALIAS_KEY = secrets.token_bytes(32)
+SELECTOR = '{service="mai-agent-backend"}'
+EVENTS = {"security.session.warned", "security.session.terminated",
+          "security.profanity.detected", "security.spam.detected"}
+LOGQL = SELECTOR + ' | json | incident_id!="" | __error__=""'
+
+
+def project(line):
+    try:
+        data = json.loads(line)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.get("service") != "mai-agent-backend":
+        return None
+    event, channel = data.get("event"), data.get("channel")
+    if not isinstance(event, str) or event not in EVENTS or channel not in ("web", "telegram"):
+        return None
+    row = {"event": event, "channel": channel}
+    cid = data.get("conversation_id")
+    if isinstance(cid, str) and re.fullmatch("[a-f0-9]{32}", cid):
+        digest = hmac.digest(_ALIAS_KEY, (channel + ":" + cid).encode(), "sha256")
+        row["session_alias"] = "s-" + digest.hex()[:20]
+    for field in ("points", "score", "threshold"):
+        value = data.get(field)
+        if type(value) is int and 0 <= value <= 1000:
+            row[field] = value
+    return row
+
+
+@app.get("/loki/api/v1/query_range")
+async def incidents(request: Request):
+    require_token(request)
+    params = request.query_params
+    if set(params) - {"query", "start", "end", "limit"} or len(params.multi_items()) != len(params):
+        raise HTTPException(400, "Unexpected parameters")
+    if params.get("query") not in (SELECTOR, '{job="test_endpoint"}'):
+        raise HTTPException(403, "Only the fixed moderation selector is supported")
+    try:
+        start, end = (datetime.fromisoformat(params[k]) for k in ("start", "end"))
+        limit = min(100, int(params.get("limit", "100")))
+        if (limit < 1 or not 0 < (end-start).total_seconds() <= 86400
+                or (end-datetime.now(timezone.utc)).total_seconds() > 60):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise HTTPException(400, "Expected an RFC3339 interval of up to 24 hours") from None
+    upstream = GRAFANA_URL + "/api/datasources/proxy/uid/loki/loki/api/v1/query_range"
+    query = dict(query=LOGQL, start=start.isoformat(), end=end.isoformat(), limit=limit)
+    rows = []
+    try:
+        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+            resp = await client.get(upstream, headers=grafana_headers(), params=query)
+            resp.raise_for_status()
+            data = resp.json()
+            if data["status"] != "success" or data["data"]["resultType"] != "streams":
+                raise ValueError
+            for stream in data["data"]["result"]:
+                for stamp, line, *_ in stream["values"]:
+                    item = project(line)
+                    if item and re.fullmatch(r"[0-9]{19}", stamp):
+                        rows.append([stamp, json.dumps(item)])
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        raise HTTPException(502, "Loki incident query failed") from None
+    result = [{"stream": {"service": "mai-agent-backend"},
+               "values": sorted(rows, reverse=True)[:limit]}] if rows else []
+    return {"status": "success", "data": {"resultType": "streams", "result": result}}
