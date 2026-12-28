@@ -14,7 +14,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app import metrics
 from app.active_sessions import trackers
+from app.concurrency import ServiceBusyError, llm_limiter
 from app.config import get_settings
 from app.db import get_db
 from app.event_logging import log_message
@@ -77,6 +79,7 @@ async def create_session(
         db.commit()
         raise HTTPException(status_code=503, detail="Hermes unavailable") from exc
     db.commit()
+    metrics.SESSIONS_CREATED.labels(channel="web").inc()
     return _session_dict(session)
 
 
@@ -139,12 +142,19 @@ async def _send_message(session_id: UUID, payload: MessageCreate, db: Session) -
     if decision.action == "terminate":
         raise HTTPException(status_code=403, detail="Чат закрыт за нарушения. Создайте новый чат.")
     try:
-        response, used_hermes_session_id = await hermes_manager.prompt(
-            str(session.id),
-            session.hermes_session_id,
-            prompt_text,
-            content_blocks=content_blocks,
-        )
+        async with llm_limiter:
+            response, used_hermes_session_id = await hermes_manager.prompt(
+                str(session.id),
+                session.hermes_session_id,
+                prompt_text,
+                content_blocks=content_blocks,
+            )
+    except ServiceBusyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=decision.warning + str(exc),
+            headers={"Retry-After": "5"},
+        ) from exc
     except ToolLimitReached as exc:
         raise HTTPException(status_code=409, detail=decision.warning + str(exc)) from exc
     except BudgetExceeded as exc:

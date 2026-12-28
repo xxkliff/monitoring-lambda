@@ -7,9 +7,20 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException
+from prometheus_client import Counter, Histogram
 from pydantic import BaseModel, ConfigDict, Field
 
 import dlp
+
+HOLMES_REQUESTS = Counter("mai_holmes_requests_total", "HolmesGPT chat outcomes", ["outcome"])
+HOLMES_DLP_BLOCKED = Counter("mai_holmes_dlp_blocked_total", "HolmesGPT prompts blocked by DLP", ["category"])
+HOLMES_DURATION = Histogram(
+    "mai_holmes_request_duration_seconds",
+    "HolmesGPT chat response duration in seconds",
+    buckets=(0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300),
+)
+for _outcome in ("ok", "dlp_blocked", "rate_limited", "timeout", "error"):
+    HOLMES_REQUESTS.labels(outcome=_outcome)
 
 PROMPT = """Ты аналитик ИБ мониторинга МАИ. Отвечай по-русски. Только чтение.
 Для вопросов о дашбордах используй инструменты Grafana, для значений метрик — Prometheus.
@@ -31,6 +42,9 @@ class Question(BaseModel):
 async def ask(subject, body):
     sensitive = dlp.detect_sensitive(body.question)
     if sensitive:
+        HOLMES_REQUESTS.labels(outcome="dlp_blocked").inc()
+        for category in sensitive:
+            HOLMES_DLP_BLOCKED.labels(category=category).inc()
         print(json.dumps({"event": "holmes.dlp.blocked", "categories": sensitive}), flush=True)
         raise HTTPException(
             400,
@@ -51,6 +65,7 @@ async def ask(subject, body):
     while stamps and stamps[0] <= now - 60:
         stamps.popleft()
     if subject in busy or len(busy) >= 3 or len(stamps) >= 5:
+        HOLMES_REQUESTS.labels(outcome="rate_limited").inc()
         raise HTTPException(429, "Chat busy or rate limit reached")
     rates[subject] = stamps
     stamps.append(now)
@@ -73,18 +88,23 @@ async def ask(subject, body):
         history.move_to_end(key)
         if len(history) > 128:
             history.popitem(last=False)
+        elapsed = time.monotonic() - now
+        HOLMES_REQUESTS.labels(outcome="ok").inc()
+        HOLMES_DURATION.observe(elapsed)
         print(
             json.dumps({
                 "event": "holmes.chat.completed",
-                "duration_ms": round((time.monotonic() - now) * 1000, 2),
+                "duration_ms": round(elapsed * 1000, 2),
                 "answer_chars": len(answer),
             }),
             flush=True,
         )
         return dict(answer=answer, conversation=str(cid))
     except (TimeoutError, httpx.TimeoutException) as exc:
+        HOLMES_REQUESTS.labels(outcome="timeout").inc()
         raise HTTPException(504, "Holmes timeout") from exc
     except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        HOLMES_REQUESTS.labels(outcome="error").inc()
         raise HTTPException(502, "Holmes unavailable") from exc
     finally:
         busy.discard(subject)

@@ -1,0 +1,40 @@
+# Optional multi-replica horizontal scaling overlay with shared Redis state and Nginx LB.
+# Usage:
+#   docker compose -f docker-compose.yml -f compose.logs.yml -f compose.private.yaml -f compose.ha.yaml up -d
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    ports: !reset []
+    deploy:
+      replicas: 2
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DB_POOL_SIZE: 15
+      DB_MAX_OVERFLOW: 15
+      LLM_MAX_CONCURRENCY: 16
+      LLM_MAX_QUEUE: 64
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  backend-lb:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./monitoring/ha/nginx-lb.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      backend:
+        condition: service_healthy

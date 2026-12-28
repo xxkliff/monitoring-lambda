@@ -17,6 +17,12 @@ tests:
         values: '2147483648x10'
       - series: 'up{job="cadvisor"}'
         values: '0x10'
+      - series: 'mai_sessions_created_total{job="mai-agent",channel="web"}'
+        values: '0+30x12'
+      - series: 'mai_access_requests_total{action="reports",result="denied"}'
+        values: '0+2x12'
+      - series: 'mai_holmes_dlp_blocked_total{category="jwt"}'
+        values: '0 1x10'
     alert_rule_test:
       - eval_time: 5m
         alertname: MaiToolErrorRate
@@ -43,6 +49,21 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, job: cadvisor}
             exp_annotations: {summary: "Container resource metrics collector unavailable"}
+      - eval_time: 5m
+        alertname: MaiSessionCreationSpike
+        exp_alerts:
+          - exp_labels: {severity: warning, channel: web}
+            exp_annotations: {summary: "Unusual surge in new chat sessions"}
+      - eval_time: 5m
+        alertname: MaiAccessDeniedSpike
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Repeated access denials on monitoring Access API"}
+      - eval_time: 2m
+        alertname: MaiHolmesDLPBlocked
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "HolmesGPT prompt blocked by DLP secret/PII filter"}
   - interval: 30s
     input_series:
       - series: 'mai_tool_calls_total{job="mai-agent"}'

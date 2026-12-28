@@ -28,10 +28,14 @@ SPAM_EVENTS = Counter(
 RATE_LIMITED = Counter(
     "mai_messages_rate_limited_total", "Messages rejected before Hermes", ["channel"]
 )
+SESSIONS_CREATED = Counter(
+    "mai_sessions_created_total", "New chat sessions created per channel", ["channel"]
+)
 _detectors = {channel: SpamDetector(capacity=20) for channel in ("web", "telegram")}
 for _channel in _detectors:
     SPAM_EVENTS.labels(channel=_channel)
     RATE_LIMITED.labels(channel=_channel)
+    SESSIONS_CREATED.labels(channel=_channel)
 
 
 def record_message(channel: str, session_id: str) -> tuple[bool, int]:
@@ -64,33 +68,35 @@ LLM_TOKENS = Counter(
     "Tokens reported by Hermes and moderation",
     ["direction"],
 )
+LLM_TOKENS_BY_SOURCE = Counter(
+    "mai_llm_tokens_by_source_total",
+    "Tokens split by source and direction for AI cost attribution",
+    ["source", "direction"],
+)
 
 # Создаём обе серии сразу, даже если обращений к модели ещё не было.
 LLM_TOKENS.labels(direction="input").inc(0)
 LLM_TOKENS.labels(direction="output").inc(0)
+for _source in ("hermes", "moderation"):
+    for _dir in ("input", "output"):
+        LLM_TOKENS_BY_SOURCE.labels(source=_source, direction=_dir).inc(0)
 
 
 def calculate_delta(current: int, previous: int) -> int:
     """Вычислить прирост накопительного счётчика."""
-
-    # TODO:
-    # Если current >= previous, вернуть current - previous.
-    # Иначе считаем, что Hermes сбросил счётчик:
-    # вернуть current.
     if current >= previous:
         return current - previous
     else:
         return current
 
 
-def record_tokens(input_delta: int, output_delta: int) -> None:
+def record_tokens(input_delta: int, output_delta: int, source: str = "hermes") -> None:
     """Добавить расход одного завершённого обращения."""
-
-    # TODO: увеличить счётчик входных токенов.
-    # Образец:
     LLM_TOKENS.labels(direction="input").inc(input_delta)
-    # TODO: аналогично увеличить счётчик выходных токенов.
     LLM_TOKENS.labels(direction="output").inc(output_delta)
+    if source in ("hermes", "moderation"):
+        LLM_TOKENS_BY_SOURCE.labels(source=source, direction="input").inc(input_delta)
+        LLM_TOKENS_BY_SOURCE.labels(source=source, direction="output").inc(output_delta)
 
 
 MODERATION = Counter(
@@ -108,7 +114,11 @@ _pending = set()
 async def _moderate(channel: str, text: str, on_match) -> None:
     try:
         result = await asyncio.wait_for(
-            detector.classify(text, partial(ask_mai, record_tokens=record_tokens)), timeout=12
+            detector.classify(
+                text,
+                partial(ask_mai, record_tokens=partial(record_tokens, source="moderation")),
+            ),
+            timeout=12,
         )
         if result in {"model", "dictionary"} and on_match:
             await on_match()

@@ -6,11 +6,21 @@ from time import monotonic
 from math import ceil, isfinite
 
 from app.performance import measure_detector
+from app.state_store import SharedStateStore, shared_state
 
 
 class SpamDetector:
 
-    def __init__(self, limit: int = 10, window: float = 60, max_sessions: int = 10_000, *, capacity: int | None = None):
+    def __init__(
+        self,
+        limit: int = 10,
+        window: float = 60,
+        max_sessions: int = 10_000,
+        *,
+        capacity: int | None = None,
+        store: SharedStateStore | None = None,
+        namespace: str = "spam",
+    ):
         if type(limit) is not int or limit < 1 or not isfinite(window) or window <= 0:
             raise ValueError("limit and window must be positive")
         if type(max_sessions) is not int or max_sessions < 1:
@@ -22,6 +32,8 @@ class SpamDetector:
         self.max_sessions = max_sessions
         self.limit = limit
         self.window = window
+        self.store = store
+        self.namespace = namespace
         self.sessions: OrderedDict[str, deque[float]] = OrderedDict()
         self.last_cleanup = monotonic()
         self.cleanup_interval = 60
@@ -33,6 +45,16 @@ class SpamDetector:
     @measure_detector
     def record(self, session_id: str) -> tuple[bool, int]:
         """Return a threshold crossing and retry delay. Rejected attempts never extend the window."""
+        active_store = self.store if self.store is not None else shared_state
+        shared = active_store.record_sliding_window(
+            self.namespace,
+            session_id,
+            window=self.window,
+            limit=self.limit,
+            capacity=self.capacity,
+        )
+        if shared is not None:
+            return shared
         capacity = self.capacity
         now = monotonic()
         if now - self.last_cleanup >= self.cleanup_interval:
