@@ -89,9 +89,9 @@ groups:
         annotations: {summary: "Too many concurrent HTTP requests"}
       - alert: MaiToolErrorRate
         expr: |
-          (increase(mai_tool_errors_total{job="mai-agent"}[5m])
-          / clamp_min(increase(mai_tool_calls_total{job="mai-agent"}[5m]), 1) > 0.10)
-          and increase(mai_tool_calls_total{job="mai-agent"}[5m]) >= 30
+          (sum(increase(mai_tool_errors_total{job="mai-agent"}[5m]))
+          / clamp_min(sum(increase(mai_tool_calls_total{job="mai-agent"}[5m])), 1) > 0.10)
+          and sum(increase(mai_tool_calls_total{job="mai-agent"}[5m])) >= 30
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Hermes tool error ratio above 10 percent"}
