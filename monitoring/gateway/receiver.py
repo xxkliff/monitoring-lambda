@@ -19,6 +19,7 @@ MAX_BODY_BYTES = 262_144
 NAMES = {"MaiLLMHighLatency", "MaiLLMErrorRate", "MaiLLMUnavailable", "MaiHTTPHighLatency", "MaiHTTPOverload",
          "MaiToolErrorRate", "MaiModerationDegraded", "MaiContainerHighMemory",
          "MaiModerationWarnSpike", "MaiCadvisorDown",
+         "MaiSessionCreationSpike", "MaiAccessDeniedSpike", "MaiHolmesDLPBlocked",
          "MaiAgentDown", "MaiTrafficSpike", "MaiHighErrorRate", "MaiToolLoop", "MaiChatRateLimited",
          "MaiTokenBudgetExceeded", "MaiSessionTerminated"}
 AI = os.getenv("AUTO_INVESTIGATE") == "1"

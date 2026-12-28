@@ -10,7 +10,13 @@ from urllib.request import urlopen
 from uuid import UUID
 import chat
 import jwt
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
+
+ACCESS_REQUESTS = Counter("mai_access_requests_total", "Monitoring Access API decisions", ["action", "result"])
+for _act in ("me", "alerts", "reports", "status", "chat", "chat_clear", "unknown"):
+    for _res in ("ok", "denied", "unavailable"):
+        ACCESS_REQUESTS.labels(action=_act, result=_res)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 ISSUER = os.getenv("KEYCLOAK_ISSUER", "http://localhost:8080/realms/mai-monitoring")
@@ -61,6 +67,11 @@ def identity(header):
     return claims["sub"], role
 
 
+@app.get("/metrics", include_in_schema=False)
+def metrics_endpoint() -> Response:
+    return Response(content=generate_latest(), headers={"Content-Type": CONTENT_TYPE_LATEST})
+
+
 @app.get("/{action}")
 def read(action: str, request: Request):
     audit = {"event": "access", "action": action if action in ("me","alerts","reports","status") else "unknown",
@@ -97,6 +108,7 @@ def read(action: str, request: Request):
         audit["result"] = "unavailable"
         raise HTTPException(503, "Service unavailable") from exc
     finally:
+        ACCESS_REQUESTS.labels(action=audit["action"], result=audit["result"]).inc()
         print(json.dumps(audit), flush=True)
 
 
@@ -124,6 +136,7 @@ async def chat_request(request: Request):
         audit["status"] = exc.status_code
         raise
     finally:
+        ACCESS_REQUESTS.labels(action=audit["action"], result=audit["result"]).inc()
         print(json.dumps(audit), flush=True)
 
 
@@ -142,4 +155,5 @@ async def clear_chat(cid: UUID, request: Request):
         audit["status"] = exc.status_code
         raise
     finally:
+        ACCESS_REQUESTS.labels(action=audit["action"], result=audit["result"]).inc()
         print(json.dumps(audit), flush=True)

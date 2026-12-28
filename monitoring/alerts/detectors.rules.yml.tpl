@@ -120,3 +120,20 @@ groups:
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Container resource metrics collector unavailable"}
+      - alert: MaiSessionCreationSpike
+        expr: |
+          sum by (channel) (increase(mai_sessions_created_total{job="mai-agent"}[5m])) >= 200
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Unusual surge in new chat sessions"}
+      - alert: MaiAccessDeniedSpike
+        expr: |
+          sum(increase(mai_access_requests_total{result="denied"}[5m])) >= 10
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Repeated access denials on monitoring Access API"}
+      - alert: MaiHolmesDLPBlocked
+        expr: |
+          sum(increase(mai_holmes_dlp_blocked_total[5m])) > 0
+        labels: {severity: warning}
+        annotations: {summary: "HolmesGPT prompt blocked by DLP secret/PII filter"}
