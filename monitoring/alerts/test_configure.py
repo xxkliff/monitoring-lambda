@@ -23,6 +23,15 @@ class ConfigTests(unittest.TestCase):
         self.assertIn(">= 7", rules)
         self.assertIn("above 2.5 percent", rules)
 
+    def test_performance_config(self):
+        rules = c.render(c.settings("LLM_P95_SECONDS=25\nHTTP_INFLIGHT_THRESHOLD=75"))[c.FILES[0]]
+        self.assertIn(" > 25", rules)
+        self.assertIn(" > 75", rules)
+        for bad in ("LLM_P95_SECONDS=600", "LLM_ERROR_RATE_THRESHOLD=1.5",
+                    "LLM_DOWN_MIN_REQUESTS=30", "PERF_WINDOW=10s"):
+            with self.assertRaises(ValueError):
+                c.settings(bad)
+
     def test_validation(self):
         for bad in ("PROFILE=unknown", "PROFILE=x\nPROFILE=production", "OTHER=1",
                     "ERROR_RATE_THRESHOLD=1.1", "SPAM_WINDOW=30s", "TRAFFIC_DURATION=-1m",

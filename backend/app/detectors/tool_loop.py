@@ -4,6 +4,8 @@
 import hashlib
 import json
 
+from app.performance import measure_detector
+
 
 class ToolLoopDetector:
     def __init__(self, repeat_limit: int = 5, total_limit: int = 20) -> None:
@@ -21,6 +23,7 @@ class ToolLoopDetector:
             return "total"
         return None
 
+    @measure_detector
     def check(self, tool_name: str, arguments: dict | None) -> bool:
         self.total_calls += 1
         if arguments is None:

@@ -43,7 +43,7 @@ from acp.task.state import MessageStateStore
 from acp.task.supervisor import TaskSupervisor
 
 from app.config import get_settings
-from app import metrics
+from app import llm_metrics, metrics
 from app.event_logging import log_event, log_operation, report_incident
 from app.detectors.tool_loop import ToolLoopDetector
 from app.session_budgets import BudgetExceeded, SessionBudgets
@@ -310,7 +310,8 @@ class HermesClientManager:
                 stderr=asyncio.subprocess.DEVNULL,
                 # ACP JSON lines can include long tool results and image data.
                 limit=50 * 1024 * 1024,
-                env={"OPENAI_API_KEY": settings.llm_api_key or os.getenv("OPENAI_API_KEY", ""),
+                env={"MAI_LLM_SOCKET": llm_metrics.socket_path,
+                     "OPENAI_API_KEY": settings.llm_api_key or os.getenv("OPENAI_API_KEY", ""),
                      **{key: value for key, value in os.environ.items() if key in {
                     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT",
                     "HERMES_HOME", "HERMES_MODEL", "HERMES_BASE_URL", "HERMES_REASONING_EFFORT",

@@ -6,6 +6,7 @@ from uuid import uuid4
 from httpx import ASGITransport, AsyncClient
 from prometheus_client import REGISTRY
 
+from app.active_sessions import trackers
 from app.db import SessionLocal
 from app.models import AgentSession
 from app.hermes_client import hermes_manager
@@ -30,6 +31,10 @@ def test_message_bursts_and_http_metrics():
 
         channels = ("web", "telegram")
         baseline = [count(c) for c in channels]
+        def timings(name):
+            return REGISTRY.get_sample_value("mai_detector_duration_seconds_count", {"detector": name})
+
+        before = {name: timings(name) for name in ("SpamDetector", "ModerationManager")}
         requests = REGISTRY.get_sample_value("mai_http_requests_total")
         async def reply(session_id, hermes_id, *args, **kwargs):
             return "ok", hermes_id
@@ -60,8 +65,17 @@ def test_message_bursts_and_http_metrics():
                 with patch.dict("os.environ", METRICS_TOKEN="x"*40):
                     report = await client.get("/metrics", headers={"Authorization": "Bearer " + "x"*40})
                 assert report.status_code == 200
+                for channel, identifier in (("web", sid), ("telegram", tg_sid)):
+                    assert str(identifier) in trackers[channel].sessions
+                    assert f'mai_active_sessions{{channel="{channel}"}}' in report.text
+                    assert str(identifier) not in report.text
+                for name, initial in before.items():
+                    assert timings(name) == initial + 42
+                    assert f'mai_detector_duration_seconds_count{{detector="{name}"}}' in report.text
                 assert "mai_spam_events_total" in report.text and str(sid) not in report.text
                 assert REGISTRY.get_sample_value("mai_http_requests_total") == requests + 21
                 assert REGISTRY.get_sample_value("mai_http_requests_in_progress") == 0
+                assert (await client.delete(f"/chat/sessions/{sid}")).status_code == 204
+                assert str(sid) not in trackers["web"].sessions
 
     asyncio.run(run())

@@ -149,11 +149,26 @@ def _install_mai_httpx_fix() -> None:
         request.headers.pop("Authorization", None)
         request.headers["x-api-key"] = key
 
+    def _attempt(request):
+        if (os.getenv("MAI_LLM_SOCKET") and request.method == "POST"
+                and _mai_origin(request.url)
+                and request.url.path.endswith(("/chat/completions", "/responses", "/completions"))):
+            from app.llm_metrics import Attempt
+            return Attempt()
+        return None
+
     _orig_send = _httpx_mod.Client._send_single_request
 
     def _sync_send(self, request, *args, **kwargs):
         _fix_request(request)
-        return _orig_send(self, request, *args, **kwargs)
+        attempt = _attempt(request)
+        try:
+            response = _orig_send(self, request, *args, **kwargs)
+        except BaseException as exc:
+            if attempt:
+                attempt.finish(exc)
+            raise
+        return attempt.response(response) if attempt else response
 
     _httpx_mod.Client._send_single_request = _sync_send
 
@@ -161,7 +176,14 @@ def _install_mai_httpx_fix() -> None:
 
     async def _async_send(self, request, *args, **kwargs):
         _fix_request(request)
-        return await _orig_asend(self, request, *args, **kwargs)
+        attempt = _attempt(request)
+        try:
+            response = await _orig_asend(self, request, *args, **kwargs)
+        except BaseException as exc:
+            if attempt:
+                attempt.finish(exc)
+            raise
+        return attempt.response(response) if attempt else response
 
     _httpx_mod.AsyncClient._send_single_request = _async_send
     _httpx_mod._mai_httpx_patched = True

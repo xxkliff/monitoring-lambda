@@ -18,6 +18,7 @@ import httpx
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.active_sessions import trackers
 from app.config import get_settings
 from app.db import SessionLocal
 from app.detectors.moderation_manager import moderation_manager
@@ -275,7 +276,9 @@ class TelegramService:
                 db.commit()
                 await self._send(token, chat_id, f"Агент временно недоступен: {exc}")
                 return
+            sid = str(session.id)
             db.commit()
+            trackers["telegram"].remove(sid)
         await self._send(token, chat_id, "Новый чат начат. Напишите вопрос.")
 
     async def _download_file(self, token: str, file_id: str) -> tuple[str, bytes] | None:

@@ -1,6 +1,6 @@
 route:
   receiver: investigations
-  group_by: [alertname, channel, scope]
+  group_by: [alertname, channel, scope, source]
   group_wait: $ALERT_GROUP_WAIT
   group_interval: $ALERT_GROUP_INTERVAL
   repeat_interval: $ALERT_REPEAT_INTERVAL

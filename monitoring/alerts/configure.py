@@ -17,6 +17,9 @@ ROOT = HERE.parent
 OUT = HERE / "generated"
 FILES = ("detectors.rules.yml", "alertmanager.yml")
 DEFAULTS = dict(
+    PERF_WINDOW="5m", PERF_DURATION="1m", LLM_P95_SECONDS="30",
+    LLM_MIN_REQUESTS="20", LLM_DOWN_MIN_REQUESTS="5", LLM_ERROR_RATE_THRESHOLD="0.10",
+    HTTP_P95_SECONDS="45", HTTP_MIN_REQUESTS="50", HTTP_INFLIGHT_THRESHOLD="100",
     TRAFFIC_RPS_THRESHOLD="20", TRAFFIC_WINDOW="2m", TRAFFIC_DURATION="2m",
     ERROR_RATE_THRESHOLD="0.05", ERROR_MIN_REQUESTS="100", ERROR_WINDOW="5m",
     ERROR_DURATION="1m", AGENT_DOWN_DURATION="1m", EVALUATION_INTERVAL="30s",
@@ -55,7 +58,7 @@ def settings(text):
         cfg["AUTO_INVESTIGATE"] = os.environ["AUTO_INVESTIGATE"]
     seconds = {}
     for key, value in cfg.items():
-        if key == "ERROR_RATE_THRESHOLD":
+        if key in ("ERROR_RATE_THRESHOLD", "LLM_ERROR_RATE_THRESHOLD"):
             if not re.fullmatch(r"0\.[0-9]{1,6}", value) or Decimal(value) == 0:
                 raise ValueError(key)
         elif key == "AUTO_INVESTIGATE":
@@ -71,6 +74,10 @@ def settings(text):
                 raise ValueError(key + " must be between 90s and 24h")
         elif not re.fullmatch(r"[1-9][0-9]{0,8}", value):
             raise ValueError(key)
+    if max(int(cfg[key]) for key in ("LLM_P95_SECONDS", "HTTP_P95_SECONDS")) >= 600:
+        raise ValueError("Latency thresholds must be below 600 seconds")
+    if int(cfg["LLM_DOWN_MIN_REQUESTS"]) > int(cfg["LLM_MIN_REQUESTS"]):
+        raise ValueError("LLM_DOWN_MIN_REQUESTS cannot exceed LLM_MIN_REQUESTS")
     if not 10 <= seconds["EVALUATION_INTERVAL"] <= 300:
         raise ValueError("EVALUATION_INTERVAL must be 10s to 5m")
     if seconds["ALERT_REPEAT_INTERVAL"] % seconds["ALERT_GROUP_INTERVAL"]:

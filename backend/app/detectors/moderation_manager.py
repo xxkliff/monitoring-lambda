@@ -5,11 +5,13 @@ from functools import partial
 from uuid import UUID
 
 from app import metrics
+from app.active_sessions import trackers
 from app.event_logging import report_incident
 from app.db import SessionLocal
 from app.detectors.warn_counter import WarnCounter
 from app.hermes_client import hermes_manager
 from app.models import AgentSession
+from app.performance import measure_detector
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,7 @@ class ModerationManager:
         session.moderation_score = 0
         session.moderation_warned = False
 
+    @measure_detector
     async def check(self, channel: str, session_id: str, text: str) -> Decision:
         return await self._apply(channel, UUID(session_id), text=text)
 
@@ -78,6 +81,12 @@ class ModerationManager:
             session.moderation_warned = counter.warned
 
         # Publish only after a successful transaction.
+        if counter.terminated:
+            trackers[channel].remove(str(sid))
+        elif epoch is None:
+            # A delayed classifier result is not a new user message.
+            trackers[channel].touch(str(sid))
+
         if spam:
             report_incident("security.spam.detected", "spam", "medium",
                             points=self.SPAM_POINTS, score=counter.score)

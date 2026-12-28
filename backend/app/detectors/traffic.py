@@ -23,6 +23,7 @@ IN_PROGRESS = Gauge(
 DURATION = Histogram(
     "mai_http_request_duration_seconds",
     "HTTP request processing duration in seconds",
+    buckets=(*Histogram.DEFAULT_BUCKETS[:-1], 15, 20, 30, 45, 60, 90, 120, 180, 300, 600),
 )
 
 class TrafficMiddleware:

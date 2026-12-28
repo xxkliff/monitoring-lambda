@@ -1,6 +1,8 @@
 from collections import deque
 from time import monotonic
 
+from app.performance import measure_detector
+
 
 class TokenBudgetDetector:
 
@@ -22,6 +24,7 @@ class TokenBudgetDetector:
 
         self.reset()
 
+    @measure_detector
     def check(self, input_tokens: int, output_tokens: int) -> set[str]:
 
         if input_tokens < 0 or output_tokens < 0:

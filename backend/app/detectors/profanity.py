@@ -11,6 +11,8 @@ from time import monotonic
 import httpx
 
 from app.config import get_settings
+from app.llm_metrics import moderation_attempt
+from app.performance import measure_detector
 
 DICTIONARIES = Path(__file__).with_name("dictionaries")
 WORD = re.compile(r"\w+")
@@ -62,9 +64,11 @@ class ProfanityDetector:
                 unknown.append(word)
         return ("ambiguous" if uncertain else None), sorted(unknown)
 
+    @measure_detector
     def check(self, text: str) -> bool:
         return self.lookup(text)[0] == "dictionary"
 
+    @measure_detector
     async def classify(self, text: str, ask) -> str:
         result, unknown = self.lookup(text)
         if result == "dictionary" or not unknown:
@@ -114,22 +118,23 @@ async def ask_mai(words: list[str], record_tokens) -> list[int]:
         "Если таких слов нет, верни []."
     )
     async with httpx.AsyncClient(timeout=8) as client:
-        response = await client.post(
-            base + "/chat/completions", headers={"x-api-key": key},
-            json={
-                "model": os.environ["HERMES_MODEL"], "reasoning_effort": "low",
-                "max_tokens": 512, "temperature": 0,
-                "messages": [
-                    {"role": "system", "content": instructions},
-                    {"role": "user", "content": json.dumps(words, ensure_ascii=False)},
-                ],
-            },
-        )
-        response.raise_for_status()
-        data = response.json()
-    usage = data.get("usage") or {}
-    record_tokens(usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
-    return json.loads(data["choices"][0]["message"]["content"])
+        with moderation_attempt():
+            response = await client.post(
+                base + "/chat/completions", headers={"x-api-key": key},
+                json={
+                    "model": os.environ["HERMES_MODEL"], "reasoning_effort": "low",
+                    "max_tokens": 512, "temperature": 0,
+                    "messages": [
+                        {"role": "system", "content": instructions},
+                        {"role": "user", "content": json.dumps(words, ensure_ascii=False)},
+                    ],
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+            usage = data.get("usage") or {}
+            record_tokens(usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+            return json.loads(data["choices"][0]["message"]["content"])
 
 
 detector = ProfanityDetector(

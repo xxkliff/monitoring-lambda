@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.active_sessions import trackers
 from app.config import get_settings
 from app.db import get_db
 from app.event_logging import log_message
@@ -165,4 +166,5 @@ async def delete_session(session_id: UUID, db: Session = Depends(get_db)) -> Non
     session = _session_or_404(db, session_id)
     db.delete(session)
     db.commit()
+    trackers["web"].remove(str(session_id))
     await hermes_manager.close_session(str(session_id))

@@ -50,3 +50,40 @@ groups:
           severity: critical
         annotations:
           summary: "MAI-Agent metrics unavailable"
+      - alert: MaiLLMHighLatency
+        expr: |
+          histogram_quantile(0.95, sum by (source, le) (rate(mai_llm_request_duration_seconds_bucket{job="mai-agent"}[5m]))) > 30
+          and sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m])) >= 20
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "LLM p95 latency above threshold"}
+      - alert: MaiLLMErrorRate
+        expr: |
+          (sum by (source) (rate(mai_llm_errors_total{job="mai-agent",reason!="cancelled"}[5m]))
+          / sum by (source) (rate(mai_llm_requests_total{job="mai-agent"}[5m])) > 0.10)
+          and sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m])) >= 20
+          unless sum by (source) (increase(mai_llm_errors_total{job="mai-agent",reason!="cancelled"}[5m]))
+          >= sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m]))
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Elevated LLM failure ratio"}
+      - alert: MaiLLMUnavailable
+        expr: |
+          sum by (source) (increase(mai_llm_errors_total{job="mai-agent",reason!="cancelled"}[5m]))
+          >= sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m]))
+          and sum by (source) (increase(mai_llm_requests_total{job="mai-agent"}[5m])) >= 5
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "All observed LLM attempts failed"}
+      - alert: MaiHTTPHighLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(mai_http_request_duration_seconds_bucket{job="mai-agent"}[5m]))) > 45
+          and sum(increase(mai_http_request_duration_seconds_count{job="mai-agent"}[5m])) >= 50
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "HTTP p95 latency above threshold"}
+      - alert: MaiHTTPOverload
+        expr: max(mai_http_requests_in_progress{job="mai-agent"}) > 100
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Too many concurrent HTTP requests"}

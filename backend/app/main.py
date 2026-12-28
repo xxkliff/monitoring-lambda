@@ -10,6 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from fastapi.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app import llm_metrics
+from app.active_sessions import cleanup_loop, trackers
 from app.config import get_settings
 from app.event_logging import configure_event_logging
 from app.db import engine
@@ -40,12 +42,16 @@ async def lifespan(app: FastAPI):
     if settings.app_env == "test":
         yield
         return
-    async with mcp_app.lifespan(app):
+    async with mcp_app.lifespan(app), llm_metrics.listen():
         await telegram_service.start()
         reaper = asyncio.create_task(hermes_manager.reap_idle(), name="mai-agent-hermes-reaper")
+        cleanup = asyncio.create_task(cleanup_loop(list(trackers.values())), name="active-sessions")
         try:
             yield
         finally:
+            cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup
             await telegram_service.stop()
             reaper.cancel()
             with suppress(asyncio.CancelledError):

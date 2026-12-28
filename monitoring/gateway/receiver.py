@@ -12,7 +12,8 @@ from fastapi import FastAPI, HTTPException
 
 app = FastAPI()
 DB = os.getenv("INCIDENT_DB", "/data/events.db")
-NAMES = {"MaiAgentDown", "MaiTrafficSpike", "MaiHighErrorRate", "MaiToolLoop", "MaiChatRateLimited",
+NAMES = {"MaiLLMHighLatency", "MaiLLMErrorRate", "MaiLLMUnavailable", "MaiHTTPHighLatency", "MaiHTTPOverload",
+         "MaiAgentDown", "MaiTrafficSpike", "MaiHighErrorRate", "MaiToolLoop", "MaiChatRateLimited",
          "MaiTokenBudgetExceeded", "MaiSessionTerminated"}
 AI = os.getenv("AUTO_INVESTIGATE") == "1"
 

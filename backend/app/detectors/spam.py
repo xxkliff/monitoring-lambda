@@ -5,6 +5,8 @@ from collections import OrderedDict, deque
 from time import monotonic
 from math import ceil, isfinite
 
+from app.performance import measure_detector
+
 
 class SpamDetector:
 
@@ -28,6 +30,7 @@ class SpamDetector:
         crossed, _ = self.record(session_id)
         return crossed
 
+    @measure_detector
     def record(self, session_id: str) -> tuple[bool, int]:
         """Return a threshold crossing and retry delay. Rejected attempts never extend the window."""
         capacity = self.capacity
