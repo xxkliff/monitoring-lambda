@@ -65,3 +65,36 @@ bash scripts/loadtest/isolated.sh
 | 5/с после пика | 20 | 0 | 1023 | 1029 |
 
 До исправления при 25/с наблюдались 40 соединений idle in transaction, 48 успешных ответов, один HTTP 500 и 201 таймаут чтения. После исправления нет HTTP 500 и таймаутов, но целевые 25/с без отказов не достигнуты. Для оценки устойчивой производительности нужен длительный прогон с реальным временем работы Hermes.
+
+### Прогон после оптимизации очереди (`LLM_MAX_CONCURRENCY=32`, `LLM_MAX_QUEUE=128`, `LLM_QUEUE_TIMEOUT_SECONDS=30`)
+
+Те же условия (1 процесс `backend`, 2 CPU, 1 GiB, PostgreSQL + Redis, 500 сессий за 12,48 с, 501 ключ в Redis, 0 ошибок в логах API):
+
+| Подача | HTTP 200 | HTTP 503 | p50, мс | p95, мс | p99, мс |
+|---|---:|---:|---:|---:|---:|
+| 10/с | 100 | 0 | 1005 | 1006 | 1008 |
+| 25/с | 250 | 0 | 1005 | 1007 | 1012 |
+| 50/с | 500 | 0 | 3536 | 7188 | 8113 |
+| 100 одновременно | 100 | 0 | 2284 | 3461 | 4041 |
+| 5/с после пика | 20 | 0 | 1006 | 1006 | 1009 |
+
+## 5. Дополнительные стендовые сценарии
+
+* **Реальный Hermes + Mock LLM** (без расходов на внешний API):
+  ```bash
+  python3 scripts/loadtest/hermes_mock_bench.py --base-url http://127.0.0.1:8000 --sessions 4 --turns 3
+  ```
+* **Автоматический Chaos-тест** (отказ мониторинга, PostgreSQL с автовосстановлением, Redis):
+  ```bash
+  python3 scripts/loadtest/chaos_suite.py --target all
+  ```
+  Контрольный результат: `monitoring (8 stopped) -> 100/100 200 OK`, `postgres -> 503 during outage, recovered_200=True`.
+* **Длительный Soak-тест на утечки памяти**:
+  ```bash
+  python3 scripts/loadtest/soak_test.py --duration 60 --workers 25 --interval 15 --max-growth-mb 64
+  ```
+  Контрольный результат (60 с, 4 100 запросов, 0 ошибок 5xx): `167.2 -> 169.5 MiB` (`+2.3 MiB`, плато).
+* **Проверка развёртывания на чистом сервере**:
+  ```bash
+  bash scripts/verify_clean_deploy.sh
+  ```
